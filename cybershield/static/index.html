@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Live view of exploited vulnerabilities and malicious IPs and URLs from public threat feeds.">
 <title>Xynex CyberShield</title>
 <link rel="icon" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/style.css">
@@ -16,9 +17,11 @@
     <a href="#vulns">Vulnerabilities</a>
     <a href="#indicators">Indicators</a>
     <a href="#scan">Scan</a>
-    <a href="#watchlist">Watchlist</a>
+    <a href="#watchlist" data-admin>Watchlist</a>
   </nav>
   <span id="live" class="live" role="status">Connecting</span>
+  <a class="button" id="sign-in" href="#login" hidden>Sign in</a>
+  <button id="sign-out" hidden>Sign out</button>
 </header>
 
 <main>
@@ -29,7 +32,7 @@
     <div class="tiles" id="tiles"></div>
 
     <div class="grid two">
-      <article class="card">
+      <article class="card" data-admin>
         <div class="card-head"><h2>Open alerts</h2><button id="ack-all" class="quiet" hidden>Acknowledge all</button></div>
         <ul id="alerts" class="feed"></ul>
       </article>
@@ -110,6 +113,7 @@
   <section id="view-watchlist" hidden>
     <h1>Watchlist</h1>
     <p class="lede">Add your own IPs, network ranges and domains, or the products you run. You get an alert when one shows up in a threat feed.</p>
+    <p class="banner note" id="ephemeral" hidden>This server forgets changes made here when it restarts. To keep an entry, add it to XYNEX_WATCHLIST in your hosting settings.</p>
     <form class="filters" id="watch-form">
       <input name="value" required minlength="2" maxlength="500" placeholder="203.0.113.0/24, example.com or Fortinet" aria-label="What to watch">
       <input name="note" maxlength="500" placeholder="Note (optional)" aria-label="Note">
@@ -117,6 +121,15 @@
     </form>
     <p id="watch-message" role="status"></p>
     <div id="watch-table" class="card scroll"></div>
+  </section>
+
+  <section id="view-login" hidden>
+    <h1>Admin sign in</h1>
+    <p class="lede">For the person who runs this site. You don't need an account to browse or scan.</p>
+    <form class="filters narrow" id="login-form">
+      <input type="password" name="password" required autocomplete="current-password" placeholder="Password" aria-label="Password">
+      <button class="primary">Sign in</button>
+    </form>
   </section>
 </main>
 <div id="tooltip" hidden></div>

@@ -5,6 +5,7 @@ services:
     volumes: ["cybershield-data:/data"]
     environment:
       XYNEX_PASSWORD: ${XYNEX_PASSWORD:?set XYNEX_PASSWORD}
+      XYNEX_PUBLIC: ${XYNEX_PUBLIC:-}
       XYNEX_WEBHOOK_URL: ${XYNEX_WEBHOOK_URL:-}
       XYNEX_ABUSECH_KEY: ${XYNEX_ABUSECH_KEY:-}
     restart: unless-stopped

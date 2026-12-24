@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from cybershield.__main__ import is_loopback
+from cybershield.access import RateLimiter, Sessions
 from cybershield.app import create_app
 from cybershield.config import Settings
 from cybershield.engine import Broker, Engine
@@ -39,7 +40,7 @@ def url(value, confidence=0.9):
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(db_path=str(tmp_path / "t.db"), poll=False, password="", webhook_url="", abusech_key="", ipsum_min_level=3)
+    return Settings(db_path=str(tmp_path / "t.db"), poll=False, password="", webhook_url="", abusech_key="", public=False, client_ip_header="", watchlist="", ephemeral=False, ipsum_min_level=3)
 
 
 @pytest.fixture
@@ -227,6 +228,7 @@ def test_webhook_gets_a_digest(store, settings):
         return httpx.Response(200, text="9.9.9.9\t8\n")
 
     store.add_watch("9.9.9.9", "")
+    store.ingest(FEEDS["ipsum"], [ip("1.1.1.1")], {})
     hooked = Settings(db_path=settings.db_path, webhook_url="http://hook.test/x", ipsum_min_level=3)
     assert run_engine(hooked, store, handler, "ipsum") == [True]
     assert len(posts) == 1 and "9.9.9.9" in posts[0]["text"]
@@ -303,3 +305,105 @@ def test_password(settings):
 def test_loopback_check():
     assert is_loopback("127.0.0.1") and is_loopback("::1") and is_loopback("localhost")
     assert not is_loopback("0.0.0.0") and not is_loopback("shield.example")
+
+
+# ---- public site
+
+PASSWORD = "correct horse battery"
+
+
+@pytest.fixture
+def public(settings, store):
+    store.ingest(FEEDS["ipsum"], [ip("1.1.1.1")], {})
+    store.add_watch("1.1.1.1", "secret asset")
+    app = create_app(Settings(db_path=settings.db_path, poll=False, public=True, password=PASSWORD,
+                              abusech_key="", client_ip_header="X-Real", watchlist="", ephemeral=False))
+    with TestClient(app, base_url="https://shield.example") as c:
+        yield c
+
+
+def test_visitors_can_read_but_not_see_or_change_admin_data(public):
+    open_routes = {"/", "/healthz", "/openapi.json", "/api/session", "/api/login", "/api/logout", "/api/summary",
+                   "/api/indicators", "/api/vulns", "/api/blocklist.txt", "/api/scan", "/api/events",
+                   "/api/stream", "/api/feeds"}
+    for path, methods in public.get("/openapi.json").json()["paths"].items():
+        for method in methods:
+            if path not in open_routes:  # a new route is private unless listed above
+                url_ = path.replace("{name}", "ipsum").replace("{alert_id}", "1").replace("{watch_id}", "1")
+                body = {"json": {"value": "x.test"}} if (method, path) == ("post", "/api/watchlist") else {}
+                assert public.request(method, url_, **body).status_code == 401, (method, path)
+    assert public.get("/").status_code == 200
+    assert public.get("/api/indicators").json()["total"] == 1
+    assert public.post("/api/scan", json={"text": "1.1.1.1"}).json()["hits"]
+    assert "open_alerts" not in public.get("/api/summary").json()
+    everything = "".join(public.get(p).text for p in ("/api/summary", "/api/events", "/api/feeds"))
+    assert "secret asset" not in everything
+
+
+def test_admin_login_and_logout(public):
+    assert public.post("/api/login", json={"password": "nope"}).status_code == 401
+    response = public.post("/api/login", json={"password": PASSWORD})
+    cookie = response.headers["set-cookie"].lower()
+    assert all(flag in cookie for flag in ("httponly", "secure", "samesite=strict"))
+    assert public.get("/api/session").json() == {"public": True, "admin": True, "ephemeral": False}
+    assert public.get("/api/summary").json()["open_alerts"] == 1
+    assert len(public.get("/api/watchlist").json()) == 1
+    public.post("/api/logout")
+    assert public.get("/api/watchlist").status_code == 401
+
+
+def test_forged_and_expired_sessions(monkeypatch):
+    sessions = Sessions(PASSWORD)
+    token = sessions.login(PASSWORD)
+    assert sessions.valid(token)
+    assert not Sessions("another password").valid(token)
+    for bad in ("", ".", "9999999999.", "9999999999." + token.partition(".")[2], "x.y", "\u00e9.\u00e9"):
+        assert not sessions.valid(bad)
+    monkeypatch.setattr("cybershield.access.time.time", lambda: 9e9)
+    assert not sessions.valid(token)
+
+
+def test_rate_limit_is_per_visitor_with_a_shared_cap(public):
+    codes = [public.post("/api/scan", json={"text": "x"}, headers={"X-Real": "a"}).status_code for _ in range(11)]
+    assert codes == [200] * 10 + [429]
+    assert public.post("/api/scan", json={"text": "x"}, headers={"X-Real": "b"}).status_code == 200
+    limiter = RateLimiter()
+    assert sum(limiter.allow("scan", str(n)) for n in range(500)) == 120
+
+
+def test_visitor_body_limit(public):
+    assert public.post("/api/scan", json={"text": "x" * 1_000_001}).status_code == 413
+
+    def chunks():  # no Content-Length
+        for _ in range(30):
+            yield b"x" * 100_000
+    assert public.post("/api/scan", content=chunks(), headers={"Content-Type": "application/json"}).status_code in (400, 413)
+
+
+def test_alert_details_only_stream_to_admin():
+    async def go():
+        broker = Broker()
+        visitor, admin = broker.subscribe("a", False), broker.subscribe("b", True)
+        await anext(visitor), await anext(admin)
+        broker.publish("alerts", {"title": "secret"})
+        broker.publish("feed", {})
+        assert "alerts" in await anext(admin) and "feed" in await anext(visitor)
+        for _ in range(9):
+            await anext(broker.subscribe("a", False))
+    asyncio.run(go())
+
+
+def test_public_site_needs_a_real_password(settings):
+    with pytest.raises(ValueError):
+        create_app(Settings(db_path=settings.db_path, public=True, password="short"))
+
+
+def test_defanged_search(public):
+    assert public.get("/api/indicators", params={"q": "1.1[.]1.1"}).json()["total"] == 1
+
+
+def test_watchlist_setting_survives_a_wiped_database(tmp_path):
+    for db in ("a.db", "a.db", "b.db"):  # restart, then restart with the disk gone
+        config = Settings(db_path=str(tmp_path / db), poll=False, watchlist="Fortinet, 10.0.0.0/8,\n,evil.test")
+        create_app(config)
+        assert {w["value"] for w in Store(config.db_path).watchlist()} == {"Fortinet", "10.0.0.0/8", "evil.test"}

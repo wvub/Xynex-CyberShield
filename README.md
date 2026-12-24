@@ -20,6 +20,29 @@ pytest
 
 With Docker: `XYNEX_PASSWORD=choose-one docker compose up --build`
 
+## Put it online
+
+The repository includes a [Render](https://render.com) Blueprint (`render.yaml`) for a public site:
+
+1. In Render choose **New > Blueprint** and connect this repository.
+2. Fill in `XYNEX_WATCHLIST` with what you want to watch, such as `Fortinet, example.com`, or leave it
+   empty. Leave `XYNEX_ABUSECH_KEY` empty, or paste a free key from https://auth.abuse.ch for URLhaus.
+3. Deploy. Your site gets an HTTPS address ending in `onrender.com`.
+4. Copy the generated `XYNEX_PASSWORD` from the service's **Environment** page and use it to sign in.
+
+The Blueprint uses the free plan, which has limits:
+
+- The site sleeps after about 15 minutes without visitors. The next visit wakes it, which is slow, and
+  feeds aren't checked while it sleeps.
+- There is no disk. After a restart the threat data reloads from the feeds, but activity history,
+  acknowledged alerts and watchlist edits made in the dashboard are gone. `XYNEX_WATCHLIST` is kept.
+
+On a paid instance, attach a disk at `/data` and remove `XYNEX_EPHEMERAL` to keep everything.
+
+With `XYNEX_PUBLIC=1` anyone can browse, search and scan (up to 1 MB). The watchlist, alerts and feed
+controls need the admin password. Visitors are rate limited and see malware URLs in defanged form.
+Any other Docker host works the same way: keep `/data` on a disk and put HTTPS in front.
+
 ## What it does
 
 - **Overview:** open alerts, live activity, vulnerability trends and feed health, updated as feeds change.
@@ -59,10 +82,14 @@ Treat scores as a guide:
 | Variable | Default | Purpose |
 |---|---|---|
 | `XYNEX_PASSWORD` | none | Password for the whole app (any username). Required to listen beyond localhost |
-| `XYNEX_HOST`, `XYNEX_PORT` | `127.0.0.1`, `8000` | Listen address |
+| `XYNEX_PUBLIC` | off | `1` opens the site to everyone; the password (12+ characters) becomes the admin login |
+| `XYNEX_WATCHLIST` | none | Comma-separated entries added to the watchlist at every start |
+| `XYNEX_EPHEMERAL` | off | `1` warns the admin that dashboard changes are lost on restart |
+| `XYNEX_CLIENT_IP_HEADER` | none | Header your proxy sets to the visitor's address, for rate limits |
+| `XYNEX_HOST`, `XYNEX_PORT` | `127.0.0.1`, `8000` | Listen address (`PORT` also works) |
 | `XYNEX_DB` | `data/cybershield.db` | Database file |
 | `XYNEX_ABUSECH_KEY` | none | Turns on the URLhaus feed |
-| `XYNEX_WEBHOOK_URL` | none | Receives new alerts from feed updates as JSON with a Slack-compatible `text` |
+| `XYNEX_WEBHOOK_URL` | none | Receives new alerts as JSON (not those from a feed's first load) with a Slack-compatible `text` |
 | `XYNEX_IPSUM_MIN_LEVEL` | `3` | Blacklists an IP must be on to be included |
 
 The password is sent with HTTP Basic, so put an HTTPS reverse proxy in front for remote access. Run a

@@ -157,7 +157,7 @@ class Store:
             db.execute("UPDATE feeds SET status='ok', error='', last_run=?, last_success=?, items=?, url=?, etag=?"
                        " WHERE name=?", (stamp, stamp, total, cache.get("url", ""), cache.get("etag", ""), feed.name))
             saved = self._log(db, events)
-        return {"events": saved, "alerts": alerts}
+        return {"events": saved, "alerts": alerts, "first": first}
 
     def _put_vulns(self, db, items: list[Vulnerability]):
         known = {r[0] for r in db.execute("SELECT cve FROM vulns")}

@@ -36,6 +36,7 @@ h3 { font-size: 15px; margin: 0 0 14px; font-weight: 600; }
 .lede { margin: 0 0 18px; max-width: 70ch; color: var(--muted); }
 .banner { padding: 10px 14px; border: 1px solid var(--critical); border-radius: 8px; background: var(--surface); }
 
+.banner.note { border-color: var(--warning); }
 .card { min-width: 0; padding: 18px 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
 .card-head, .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .card-head { min-height: 32px; margin-bottom: 8px; }
@@ -83,6 +84,7 @@ button.primary:hover { background: #1b64be; }
 .segmented [aria-pressed=true] { background: var(--wash); color: var(--accent-ink); font-weight: 600; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 16px; }
 .filters input:not([type=checkbox], [type=file]) { flex: 1 1 220px; min-width: 0; }
+.filters.narrow { max-width: 420px; }
 textarea { width: 100%; margin-bottom: 10px; resize: vertical; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; }
 
 .scroll { overflow-x: auto; }

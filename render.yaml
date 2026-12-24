@@ -1,0 +1,21 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Free plan: no disk, so the database is rebuilt from the feeds after every restart.
+services:
+  - type: web
+    name: xynex-cybershield
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: XYNEX_PUBLIC
+        value: "1"
+      - key: XYNEX_EPHEMERAL
+        value: "1"
+      - key: XYNEX_CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      - key: XYNEX_PASSWORD # admin password; read it in the Render dashboard
+        generateValue: true
+      - key: XYNEX_WATCHLIST # comma-separated, e.g. Fortinet, example.com, 203.0.113.0/24
+        sync: false
+      - key: XYNEX_ABUSECH_KEY
+        sync: false

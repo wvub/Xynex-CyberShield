@@ -41,6 +41,11 @@ const act = (fn) => async (...args) => {
   try { await fn(...args); showError(null); } catch (error) { showError(error); }
 };
 
+let session = { public: false, admin: false };
+/* Visitors see malware URLs in unclickable form, so nobody (and no crawler) follows one by accident. */
+const shown = (value) => session.admin || !/^https?:/.test(value) ? value
+  : value.replace(/^http/, "hxxp").replace(/^(hxxps?:\/\/)([^/]+)/, (_, scheme, host) => scheme + host.replaceAll(".", "[.]"));
+
 const number = (n) => n.toLocaleString("en");
 const plural = (n, word, many = word + "s") => `${number(n)} ${n === 1 ? word : many}`;
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
@@ -134,8 +139,8 @@ async function loadSummary() {
     if (asked !== period) return;
     const tile = (label, value, note) => el("article", { className: "card tile" }, el("div", { className: "label" }, label),
       el("div", { className: "value" }, number(value)), el("div", { className: "note" }, note));
-    $("tiles").replaceChildren(
-      tile("Open alerts", s.open_alerts, s.open_alerts ? `${number(s.critical_alerts)} critical` : "Nothing needs attention"),
+    const mine = session.admin ? [tile("Open alerts", s.open_alerts, s.open_alerts ? `${number(s.critical_alerts)} critical` : "Nothing needs attention")] : [];
+    $("tiles").replaceChildren(...mine,
       tile("Newly exploited vulnerabilities", s.vulns_7d, "In the last 7 days"),
       tile("Used by ransomware", s.ransomware_total, `Of ${number(s.vulns_total)} exploited vulnerabilities`),
       tile("Malicious indicators", s.indicators, "IPs and URLs listed now"));
@@ -150,10 +155,11 @@ async function loadSummary() {
   }
 }
 function feedItem(item, action) {
-  return el("li", {}, badge(item.severity), el("span", { className: "title" }, item.title),
+  return el("li", {}, badge(item.severity), el("span", { className: "title" }, shown(item.title)),
     el("span", {}, time(item.ts), action), detail(item.detail));
 }
 async function loadAlerts() {
+  if (!session.admin) return;
   const alerts = await api("alerts");
   $("ack-all").hidden = !alerts.length;
   $("alerts").replaceChildren(...alerts.map((a) => feedItem(a, el("button", {
@@ -175,10 +181,10 @@ async function loadFeeds() {
   const labels = { ok: "Up to date", error: "Failing", pending: "Waiting" };
   $("feeds").replaceChildren(...feeds.map((f) => el("li", {},
     el("span", {}, f.label), f.needs_key ? badge("pending", "Needs a key") : badge(f.status, labels[f.status]),
-    el("span", { className: "detail" }, f.needs_key ? "Get a free Auth-Key at auth.abuse.ch, then set XYNEX_ABUSECH_KEY"
+    el("span", { className: "detail" }, f.needs_key ? session.admin ? "Get a free Auth-Key at auth.abuse.ch, then set XYNEX_ABUSECH_KEY" : "Not turned on yet"
       : f.last_success ? `${number(f.items)} entries, checked ${ago(f.last_success)}` : "No data yet",
       f.error && !f.needs_key ? `. ${f.error}` : ""),
-    f.needs_key ? null : el("button", { className: "quiet", ariaLabel: `Check ${f.label} now`, onclick: act(async (e) => {
+    f.needs_key || !session.admin ? null : el("button", { className: "quiet", ariaLabel: `Check ${f.label} now`, onclick: act(async (e) => {
       const button = e.target;
       button.disabled = true;
       try { await api(`feeds/${f.name}/refresh`, { method: "POST" }); } finally { button.disabled = false; }
@@ -214,7 +220,7 @@ const loadVulns = pagedList("vulns", ["Vulnerability", "Severity", "Product", "A
   ["num nowrap", day(v.date_added)], ["num nowrap", day(v.due_date)],
 ], "No vulnerabilities match.");
 const loadIndicators = pagedList("indicators", ["Indicator", "Severity", "Score", "Seen in", "First seen here"], (i) => [
-  ["wide mono", i.value], ["nowrap", badge(i.severity)], ["num", String(i.score)],
+  ["wide mono", shown(i.value)], ["nowrap", badge(i.severity)], ["num", String(i.score)],
   ["", ...i.sources.map((s) => el("div", {}, s.threat, detail(`${s.source}: ${s.detail}`)))],
   ["nowrap", time(i.first_seen)],
 ], "No indicators match.");
@@ -241,7 +247,7 @@ $("scan-form").addEventListener("submit", act(async (e) => {
           : `No matches in ${plural(checked, "indicator")} checked`));
     if (hits.length) {
       $("scan-result").append(el("div", { className: "card scroll" }, table(["Found", "Severity", "Why", "Times", "First line"],
-        hits.map((h) => [["wide mono", h.value], ["nowrap", badge(h.severity)], ["wide", h.reason], ["num", number(h.count)], ["num", number(h.line)]]))));
+        hits.map((h) => [["wide mono", shown(h.value)], ["nowrap", badge(h.severity)], ["wide", h.reason], ["num", number(h.count)], ["num", number(h.line)]]))));
     } else if (checked) {
       $("scan-result").append(el("p", { className: "lede" }, "This means none are in the feeds right now. It doesn't prove they are safe."));
     }
@@ -275,8 +281,12 @@ $("watch-form").addEventListener("submit", act(async (e) => {
 }));
 
 /* Navigation */
-const views = { overview: loadOverview, vulns: loadVulns, indicators: loadIndicators, scan: async () => {}, watchlist: loadWatchlist };
-const current = () => (location.hash.slice(1) in views ? location.hash.slice(1) : "overview");
+const views = { overview: loadOverview, vulns: loadVulns, indicators: loadIndicators, scan: async () => {}, watchlist: loadWatchlist, login: async () => $("login-form").elements.password.focus() };
+function current() {
+  const view = location.hash.slice(1);
+  const allowed = view === "login" ? session.public && !session.admin : view === "watchlist" ? session.admin : true;
+  return Object.hasOwn(views, view) && allowed ? view : "overview";
+}
 const navigate = act(async () => {
   const view = current();
   for (const name of Object.keys(views)) $("view-" + name).hidden = name !== view;
@@ -296,7 +306,8 @@ new ResizeObserver(drawTrend).observe($("trend"));
 let pending;
 const reloadSoon = () => {
   clearTimeout(pending);
-  pending = setTimeout(() => { if (current() === "overview") act(loadOverview)(); }, 300);
+  // Spread visitors out so a feed update does not bring every browser back at the same instant.
+  pending = setTimeout(() => { if (current() === "overview") act(loadOverview)(); }, session.admin ? 300 : 300 + Math.random() * 4000);
 };
 const setLive = (state, text) => { $("live").className = "live " + state; $("live").textContent = text; };
 let lost = false;
@@ -310,6 +321,21 @@ function connect() {
   };
   for (const kind of ["activity", "alerts", "feed"]) stream.addEventListener(kind, reloadSoon);
 }
-connect();
+$("login-form").addEventListener("submit", act(async (e) => {
+  e.preventDefault();
+  await api("login", { method: "POST", body: { password: e.target.elements.password.value } });
+  location.replace("/"); // reload, so the live stream reconnects as admin
+}));
+$("sign-out").addEventListener("click", act(async () => { await api("logout", { method: "POST" }); location.replace("/"); }));
+
+async function start() {
+  session = await api("session");
+  for (const node of document.querySelectorAll("[data-admin]")) node.hidden = !session.admin;
+  $("sign-in").hidden = !session.public || session.admin;
+  $("sign-out").hidden = !session.public || !session.admin;
+  $("ephemeral").hidden = !session.ephemeral;
+  connect();
+  await navigate();
+}
 setInterval(() => { if (current() === "overview" && !document.hidden) act(() => Promise.all([loadEvents(), loadFeeds()]))(); }, 60000);
-navigate();
+act(start)();
