@@ -45,7 +45,9 @@ jobs:
           path: data
           key: threat-db-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: threat-db-
-      - run: cybershield-site _site
+      # The published site doubles as a backup of the time machine's history.
+      - run: curl -fsS --max-time 60 -o "$RUNNER_TEMP/history.json" "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/data/history.json" || true
+      - run: XYNEX_SAVED_HISTORY="$RUNNER_TEMP/history.json" cybershield-site _site
         env:
           XYNEX_ABUSECH_KEY: ${{ secrets.XYNEX_ABUSECH_KEY }}
       - uses: actions/cache/save@v5

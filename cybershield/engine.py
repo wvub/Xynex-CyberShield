@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import httpx
 
 from .config import Settings
-from .feeds import FEEDS, Feed, FeedError, fetch
+from .feeds import FEEDS, Feed, FeedError, cve_record_url, fetch, parse_cve_record
 from .store import Store
 
 log = logging.getLogger("uvicorn.error")
@@ -123,11 +123,24 @@ class Engine:
                 self.broker.publish("feed", {"name": feed.name})
                 return False
         log.info("Feed %s ingested %d items", feed.name, len(items))
+        if feed.kind in ("scores", "vulns"):
+            await self.describe_predictions()
         self._announce(result["events"], result["alerts"])
         self.broker.publish("feed", {"name": feed.name})
         if not result["first"]:  # the initial load is history; don't re-send it after every fresh start
             await self._notify(result["alerts"])
         return True
+
+    async def describe_predictions(self) -> None:
+        """The forecast is only CVE numbers, so look up what the top ones are. Best effort: retried next time."""
+        async def describe(cve: str) -> None:
+            try:
+                response = await self.client.get(cve_record_url(cve))
+                response.raise_for_status()
+                await asyncio.to_thread(self.store.describe, cve, parse_cve_record(response.content))
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                log.info("No description for %s: %s", cve, type(exc).__name__)
+        await asyncio.gather(*(describe(cve) for cve in await asyncio.to_thread(self.store.undescribed)))
 
     def _announce(self, events: list[dict], alerts: list[dict]) -> None:
         for event in events:

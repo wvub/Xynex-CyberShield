@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import shutil
 import subprocess
@@ -16,7 +17,8 @@ from cybershield.config import Settings
 from cybershield import geo
 from cybershield.engine import Broker, Engine
 from cybershield.extract import classify, extract, normalize_url
-from cybershield.feeds import FEEDS, FeedError, Indicator, parse_feodo, parse_ipsum, parse_kev, parse_urlhaus
+from cybershield.feeds import (FEEDS, FeedError, Indicator, Score, cve_record_url, parse_cve_record, parse_epss,
+                               parse_feodo, parse_ipsum, parse_kev, parse_urlhaus)
 from cybershield.site import poll, write_site
 from cybershield.store import Store
 
@@ -330,7 +332,8 @@ def public(settings, store):
 def test_visitors_can_read_but_not_see_or_change_admin_data(public):
     open_routes = {"/", "/healthz", "/openapi.json", "/api/session", "/api/login", "/api/logout", "/api/summary",
                    "/api/indicators", "/api/vulns", "/api/blocklist.txt", "/api/scan", "/api/events",
-                   "/api/stream", "/api/feeds", "/api/world"}
+                   "/api/stream", "/api/feeds", "/api/world",
+                   "/api/predictions", "/api/history"}
     for path, methods in public.get("/openapi.json").json()["paths"].items():
         for method in methods:
             if path not in open_routes:  # a new route is private unless listed above
@@ -341,7 +344,7 @@ def test_visitors_can_read_but_not_see_or_change_admin_data(public):
     assert public.get("/api/indicators").json()["total"] == 1
     assert public.post("/api/scan", json={"text": "1.1.1.1"}).json()["hits"]
     assert "open_alerts" not in public.get("/api/summary").json()
-    everything = "".join(public.get(p).text for p in ("/api/summary", "/api/events", "/api/feeds", "/api/world"))
+    everything = "".join(public.get(p).text for p in ("/api/summary", "/api/events", "/api/feeds", "/api/world", "/api/history"))
     assert "secret asset" not in everything
 
 
@@ -439,6 +442,7 @@ def test_world_counts_addresses_by_country(client, store):
     assert (us["code"], us["total"], us["critical"], us["medium"]) == ("US", 2, 1, 1)
     assert (au["code"], au["total"], au["high"]) == ("AU", 1, 1)
     assert world["unknown"] == 1
+    assert world["critical"] == 2  # counts the one without a country
     assert len(world["countries"]) > 240  # the quiet ones too
     assert {w["value"]: w["country"] for w in world["worst"]} == {"8.8.8.8": "US", "10.0.0.1": ""}
     assert client.get("/api/indicators?country=US").json()["total"] == 3  # including the URL hosted there
@@ -451,6 +455,82 @@ def test_databases_from_before_countries_are_upgraded(store, settings):
         db.execute("ALTER TABLE indicators DROP COLUMN country")
         db.execute("PRAGMA user_version=0")
     assert Store(settings.db_path).indicators()["items"][0]["country"] == "US"
+
+
+# ---- forecast and history
+
+EPSS = b"#model_version:v2025.03.14,score_date:2026-12-24T00:00:00+0000\ncve,epss,percentile\n%s"
+
+
+def test_parse_epss(settings):
+    body = EPSS % b"CVE-2026-0001,0.94321,0.999\nnot-a-cve,0.5,0.5\n"
+    for raw in (body, gzip.compress(body)):
+        assert parse_epss(raw, settings) == [Score("CVE-2026-0001", 0.94321, "2026-12-24")]
+    for bad in (b"", b"<html>", EPSS % b""):
+        with pytest.raises(FeedError):
+            parse_epss(bad, settings)
+
+
+def record(title="", text="", **extra):
+    return json.dumps({"cveMetadata": {"state": "PUBLISHED", "datePublished": "2026-12-01T10:00:00Z", **extra}, "containers": {
+        "cna": {"title": title, "affected": [{"vendor": "n/a", "product": "Thing"}],
+                "descriptions": [{"lang": "de", "value": "Nein"}, {"lang": "en-US", "value": text}]}}}).encode()
+
+
+def test_cve_records():
+    assert cve_record_url("CVE-2026-156442").endswith("/2026/156xxx/CVE-2026-156442.json")
+    assert cve_record_url("CVE-2026-0042").endswith("/2026/0xxx/CVE-2026-0042.json")
+    assert parse_cve_record(record("A title")) == {
+        "title": "A title", "vendor": "", "product": "Thing", "published": "2026-12-01", "rejected": False}
+    assert len(parse_cve_record(record(text="word " * 100))["title"]) <= 181
+    assert parse_cve_record(record("x", state="REJECTED"))["rejected"]
+
+
+def test_predictions_are_recent_unconfirmed_and_described(store, settings):
+    year = TODAY.year
+    known, likely, rejected, old, unlikely = (f"CVE-{y}-{n}" for y, n in (
+        (year, "0001"), (year, "0002"), (year, "0003"), (year - 5, "0004"), (year, "0005")))
+
+    def handler(request):
+        if "known_exploited" in request.url.path:
+            return httpx.Response(200, content=kev((known, "SAP", ago(1), "Known"), ("CVE-2010-0001", "Old", ago(9), "")))
+        if "epss" in request.url.host:
+            rows = "".join(f"{c},{s},0.5\n" for c, s in ((known, .99), (likely, .8), (rejected, .9), (old, .95), (unlikely, .01)))
+            return httpx.Response(200, content=gzip.compress(EPSS % (rows + "CVE-2010-0001,0.02,0.5\nCVE-2011-0001,0.02,0.5\n").encode()))
+        if request.url.path.endswith(rejected + ".json"):
+            return httpx.Response(200, content=record("gone", state="REJECTED"))
+        return httpx.Response(200, content=record("Bad thing")) if request.url.path.endswith(likely + ".json") else httpx.Response(404)
+
+    asyncio.run(poll(settings, store, httpx.AsyncClient(transport=httpx.MockTransport(handler))))
+    result = store.predictions()
+    assert [(p["cve"], p["title"]) for p in result["items"]] == [(likely, "Bad thing"), (unlikely, "")]
+    assert result["date"] == "2026-12-24"
+    by_chance = store.vulns(sort="chance")["items"]
+    assert [(v["cve"], v["chance"]) for v in by_chance] == [(known, .99), ("CVE-2010-0001", .02)]
+    with store._connect() as db:
+        assert not db.execute("SELECT 1 FROM scores WHERE cve='CVE-2011-0001'").fetchone()  # nothing would show it
+
+
+def test_history_is_one_row_per_day_and_can_be_restored(store, settings):
+    store.ingest(FEEDS["ipsum"], [ip("8.8.8.8"), ip("8.8.4.4")], {})
+    store.ingest(FEEDS["ipsum"], [ip("8.8.8.8"), ip("1.1.1.1")], {})
+    assert store.history()["days"] == [TODAY.isoformat()]
+    assert store.history()["countries"] == {"US": [1], "AU": [1]}
+    saved = {"days": [ago(2), ago(0)], "countries": {"US": [7, 99], "": [1, 0]}}
+    assert store.import_history(saved) == 1  # today is already known and stays as it is
+    assert store.history()["days"] == [ago(2), ago(0)]
+    assert store.history()["countries"] == {"US": [7, 1], "AU": [0, 1], "": [1, 0]}
+    assert store.import_history(saved) == 0
+    for bad in ({}, [], {"days": ["x"], "countries": {"US": [1]}}, {"days": [ago(3)], "countries": {"<b>": [1]}},
+                {"days": [ago(-2)], "countries": {"US": [1]}}, {"days": [ago(3)], "countries": {"US": []}}):
+        with pytest.raises(ValueError):
+            store.import_history(bad)
+
+
+def test_history_counts_flaws_by_month(store):
+    store.ingest(FEEDS["kev"], parse_kev(kev(("CVE-1-1", "SAP", "2024-01-02", ""), ("CVE-1-2", "SAP", "2024-01-30", ""),
+                                              ("CVE-1-3", "Acme", "2024-03-01", "")), None), {})
+    assert store.history()["flaws"] == [["2024-01", "SAP", 2], ["2024-03", "Acme", 1]]
 
 
 # ---- static site
@@ -480,6 +560,7 @@ def test_static_site_contents(tmp_path):
     assert json.loads((out / "data/site.json").read_text())["summary"]["30d"]["vulns_total"] == 1
     assert len(json.loads((out / "data/site.json").read_text())["world"]["countries"]) > 240
     assert (out / "static/world.json").exists()
+    assert json.loads((out / "data/history.json").read_text())["days"] == [ago(0)]
     page = (out / "index.html").read_text()
     assert page.index("static-api.js") < page.index("static/app.js")
     assert 'src="/' not in page and 'href="/' not in page  # the site lives under /<repo>/

@@ -216,8 +216,17 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         return store.world()
 
     @app.get("/api/vulns")
-    def vulns(q: str = "", ransomware: bool = False, limit: Limit = 50, offset: Offset = 0):
-        return store.vulns(q.strip(), ransomware, limit, offset)
+    def vulns(q: str = "", ransomware: bool = False, sort: Literal["new", "chance"] = "new",
+              limit: Limit = 50, offset: Offset = 0):
+        return store.vulns(q.strip(), ransomware, sort, limit, offset)
+
+    @app.get("/api/predictions")
+    def predictions():
+        return store.predictions()
+
+    @app.get("/api/history")
+    def history():
+        return store.history()
 
     @app.get("/api/blocklist.txt", response_class=PlainTextResponse)
     def blocklist(min_score: Annotated[int, Query(ge=0, le=100)] = 65):

@@ -315,11 +315,11 @@ function pagedList(name, heads, row, empty) {
   load.restart = () => { offset = 0; };
   return load;
 }
-const loadVulns = pagedList("vulns", ["Vulnerability", "Severity", "Product", "Added", "Due"], (v) => [
+const loadVulns = pagedList("vulns", ["Vulnerability", "Severity", "Product", "Attack chance", "Added", "Due"], (v) => [
   ["wide", el("a", { href: `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(v.cve)}`, target: "_blank", rel: "noreferrer" }, v.cve),
     el("div", {}, v.name), el("details", {}, el("summary", {}, "Details"), el("p", {}, v.description), el("p", {}, v.action))],
   ["nowrap", badge(v.severity), v.ransomware ? detail("Used by ransomware") : null],
-  ["", v.vendor, detail(v.product)],
+  ["", v.vendor, detail(v.product)], ["num nowrap", v.chance == null ? "–" : chance(v.chance)],
   ["num nowrap", day(v.date_added)], ["num nowrap", day(v.due_date)],
 ], "No vulnerabilities match.");
 const loadIndicators = pagedList("indicators", ["Indicator", "Country", "Severity", "Score", "Seen in", "First seen here"], (i) => [
@@ -385,7 +385,8 @@ $("watch-form").addEventListener("submit", act(async (e) => {
 
 /* Navigation */
 const views = { overview: loadOverview, countries: loadCountries, vulns: loadVulns,
-  indicators: () => Promise.all([world ? null : getWorld(), loadIndicators()]), scan: async () => {}, watchlist: loadWatchlist, login: async () => $("login-form").elements.password.focus() };
+  indicators: () => Promise.all([world ? null : getWorld(), loadIndicators()]), scan: async () => {}, watchlist: loadWatchlist,
+  predictions: loadPredictions, time: loadTime, war: loadWar, arcade: loadArcade, login: async () => $("login-form").elements.password.focus() };
 function current() {
   const view = location.hash.slice(1);
   const allowed = view === "login" ? session.public && !session.admin : view === "watchlist" ? session.admin : true;
@@ -393,10 +394,14 @@ function current() {
 }
 const navigate = act(async () => {
   const view = current();
+  leaveExtras(view);
+  tip.hidden = true;
   for (const name of Object.keys(views)) $("view-" + name).hidden = name !== view;
   for (const link of document.querySelectorAll("nav a")) {
     if (link.hash === "#" + view) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
+  const nav = document.querySelector("nav"), here = nav.querySelector("[aria-current]");
+  if (here && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = here.offsetLeft - nav.offsetLeft - (nav.clientWidth - here.offsetWidth) / 2;
   await views[view]();
 });
 addEventListener("hashchange", navigate);
@@ -411,7 +416,7 @@ let pending;
 const reloadSoon = () => {
   clearTimeout(pending);
   // Spread visitors out so a feed update does not bring every browser back at the same instant.
-  pending = setTimeout(() => { if (current() === "overview") act(loadOverview)(); }, session.admin ? 300 : 300 + Math.random() * 4000);
+  pending = setTimeout(() => { if (["overview", "war"].includes(current())) act(views[current()])(); }, session.admin ? 300 : 300 + Math.random() * 4000);
 };
 const setLive = (state, text) => { $("live").className = "live " + state; $("live").textContent = text; };
 let lost = false;
@@ -451,4 +456,5 @@ function followSite() {
   setInterval(act(async () => { if (!document.hidden && await staticApi.refresh()) { label(); reloadSoon(); } }), 5 * 60000);
 }
 setInterval(() => { if (current() === "overview" && !document.hidden) act(() => Promise.all([loadEvents(), loadFeeds()]))(); }, 60000);
+setUpExtras();
 act(start)();

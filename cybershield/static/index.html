@@ -9,6 +9,8 @@
 <link rel="icon" href="static/icon.svg">
 <link rel="stylesheet" href="static/style.css">
 <script src="static/map.js" defer></script>
+<script src="static/arcade.js" defer></script>
+<script src="static/extras.js" defer></script>
 <script src="static/app.js" defer></script>
 </head>
 <body>
@@ -19,8 +21,12 @@
     <a href="#countries">Countries</a>
     <a href="#vulns">Vulnerabilities</a>
     <a href="#indicators">Indicators</a>
+    <a href="#predictions">Predictions</a>
     <a href="#scan">Scan</a>
     <a href="#watchlist" data-admin>Watchlist</a>
+    <a href="#time">Time machine</a>
+    <a href="#arcade">Arcade</a>
+    <a href="#war">War room</a>
   </nav>
   <span id="live" class="live" role="status">Connecting</span>
   <a class="button" id="sign-in" href="#login" hidden>Sign in</a>
@@ -113,6 +119,7 @@
     <form class="filters" id="vulns-form">
       <input type="search" name="q" placeholder="CVE, vendor or product" aria-label="Search vulnerabilities">
       <label><input type="checkbox" name="ransomware" value="true"> Used by ransomware</label>
+      <select name="sort" aria-label="Sort by"><option value="new">Newest first</option><option value="chance">Highest attack chance</option></select>
     </form>
     <div id="vulns-table" class="card scroll"></div>
     <div class="pager" id="vulns-pager"></div>
@@ -130,6 +137,57 @@
     </form>
     <div id="indicators-table" class="card scroll"></div>
     <div class="pager" id="indicators-pager"></div>
+  </section>
+
+  <section id="view-predictions" hidden>
+    <h1>Likely to be attacked next</h1>
+    <p class="lede">New flaws that CISA hasn't confirmed as attacked, with the chance that attackers will try them in the next 30 days. <span id="predictions-date"></span></p>
+    <ol id="predictions" class="predictions"></ol>
+    <p class="map-note">The chances come from <a href="https://www.first.org/epss/" rel="noreferrer">EPSS</a>, a public model run by FIRST that learns from real attacks around the world. It is a forecast, not a certainty: some flaws with a high chance are never used, and some with a low one are. Many are already being tried somewhere.</p>
+  </section>
+
+  <section id="view-time" hidden>
+    <h1>Time machine</h1>
+    <article class="card" id="race-box">
+      <div class="card-head"><h2>The race nobody wants to win</h2></div>
+      <p class="lede">Whose products have had the most flaws used in real attacks, month by month since CISA began its list. Popular products get attacked more, so a high count doesn't mean careless.</p>
+      <p class="moment"><strong id="race-date"></strong><span id="race-total"></span></p>
+      <ol id="race" class="race"></ol>
+      <div class="player"><button id="race-play" class="primary" type="button">Play</button><input type="range" id="race-slider" min="0" value="0" aria-label="Month"></div>
+    </article>
+    <article class="card" id="replay-box">
+      <div class="card-head"><h2>World replay</h2></div>
+      <p class="moment"><strong id="replay-date"></strong><span id="replay-total"></span></p>
+      <div class="map"><canvas id="replay-map" width="1200" height="519" role="img" aria-label="World map of listed addresses on the chosen day"></canvas></div>
+      <div class="player"><button id="replay-play" class="primary" type="button">Play</button><input type="range" id="replay-slider" min="0" value="0" aria-label="Day"></div>
+      <p class="map-note" id="replay-note"></p>
+    </article>
+  </section>
+
+  <section id="view-arcade" hidden>
+    <h1>Threat arcade</h1>
+    <div class="arcade">
+      <div class="cabinet">
+        <canvas id="arcade" tabindex="0" role="application" aria-label="Space game. Arrow keys move, space fires, P pauses."></canvas>
+        <div id="arcade-cover"><h2 id="arcade-title"></h2><p id="arcade-text"></p><button id="arcade-play" class="primary" type="button">Play</button>
+          <p class="detail">Mouse: move and hold to fire. Keyboard: arrows and space, P to pause. Phone: slide your finger.</p></div>
+      </div>
+      <aside class="card" id="arcade-flaw"><h2>Hit one to unmask it</h2><p>You'll see what the flaw is and how to stop it.</p></aside>
+    </div>
+    <div id="arcade-stopped-box" class="card" hidden><h3>Flaws you stopped</h3><ul id="arcade-stopped"></ul></div>
+  </section>
+
+  <section id="view-war" hidden>
+    <h1 class="sr">War room</h1>
+    <canvas id="war-map" role="img" aria-label="World map that visits the most listed countries one by one"></canvas>
+    <p class="war-brand"><img src="static/icon.svg" alt="" width="30" height="30">Xynex CyberShield</p>
+    <div id="war-card"></div>
+    <p id="war-flaw"></p>
+    <div id="war-controls">
+      <button id="war-pause" type="button">Pause</button><button id="war-next" type="button">Next</button>
+      <button id="war-sound" type="button" aria-pressed="false">Sound</button><button id="war-full" type="button">Full screen</button>
+      <a class="button" href="#overview">Exit</a>
+    </div>
   </section>
 
   <section id="view-scan" hidden>
