@@ -1,11 +1,12 @@
-🛡️ Xynex CyberShield
+Xynex CyberShield
+
 Open-Source Cyber Threat Intelligence & Security Monitoring Platform
 
 Xynex CyberShield is a cybersecurity platform designed to collect, analyze, visualize, and monitor cyber threat intelligence from multiple sources. It brings threat indicators, vulnerability information, IP reputation, and security analysis tools together in one centralized dashboard.
 
 Built to make cybersecurity intelligence more accessible, understandable, and actionable.
 
-🚀 Features
+Features:
 Threat Intelligence Dashboard – Centralized overview of cyber threats and security indicators.
 IP Reputation Analysis – Investigate suspicious IP addresses and their threat reputation.
 Country-Based Threat Intelligence – Visualize threat activity based on geographical information.
