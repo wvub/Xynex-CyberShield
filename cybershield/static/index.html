@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xynex CyberShield</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="#overview"><img src="/static/icon.svg" alt="" width="26" height="26">Xynex CyberShield</a>
+  <nav aria-label="Main">
+    <a href="#overview">Overview</a>
+    <a href="#vulns">Vulnerabilities</a>
+    <a href="#indicators">Indicators</a>
+    <a href="#scan">Scan</a>
+    <a href="#watchlist">Watchlist</a>
+  </nav>
+  <span id="live" class="live" role="status">Connecting</span>
+</header>
+
+<main>
+  <p id="error" class="banner" role="alert" hidden></p>
+
+  <section id="view-overview" hidden>
+    <h1 class="sr">Overview</h1>
+    <div class="tiles" id="tiles"></div>
+
+    <div class="grid two">
+      <article class="card">
+        <div class="card-head"><h2>Open alerts</h2><button id="ack-all" class="quiet" hidden>Acknowledge all</button></div>
+        <ul id="alerts" class="feed"></ul>
+      </article>
+      <article class="card">
+        <div class="card-head"><h2>Live activity</h2></div>
+        <ul id="events" class="feed" aria-live="polite"></ul>
+      </article>
+    </div>
+
+    <div class="section-head">
+      <h2>Exploited vulnerabilities</h2>
+      <div class="segmented" id="period" role="group" aria-label="Time range">
+        <button data-period="30d">30 days</button><button data-period="90d">90 days</button><button data-period="12m">12 months</button>
+      </div>
+    </div>
+    <div class="grid two" id="charts">
+      <article class="card">
+        <h3 id="trend-title"></h3>
+        <div id="trend"></div>
+        <details><summary>View as table</summary><div id="trend-table" class="scroll"></div></details>
+      </article>
+      <article class="card">
+        <h3>Most affected vendors</h3>
+        <div id="vendors" class="bars"></div>
+      </article>
+    </div>
+
+    <h2>Right now</h2>
+    <div class="grid two">
+      <article class="card">
+        <h3>Malicious indicators by severity</h3>
+        <div id="severity" class="bars"></div>
+      </article>
+      <article class="card">
+        <h3>Threat feeds</h3>
+        <ul id="feeds" class="feeds"></ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="view-vulns" hidden>
+    <h1>Exploited vulnerabilities</h1>
+    <p class="lede">Flaws CISA has confirmed are being used in real attacks. Due dates are the deadlines set for US federal agencies.</p>
+    <form class="filters" id="vulns-form">
+      <input type="search" name="q" placeholder="CVE, vendor or product" aria-label="Search vulnerabilities">
+      <label><input type="checkbox" name="ransomware" value="true"> Used by ransomware</label>
+    </form>
+    <div id="vulns-table" class="card scroll"></div>
+    <div class="pager" id="vulns-pager"></div>
+  </section>
+
+  <section id="view-indicators" hidden>
+    <h1>Malicious indicators</h1>
+    <p class="lede">IP addresses and URLs currently listed by the threat feeds. The score rises as more sources agree.</p>
+    <form class="filters" id="indicators-form">
+      <input type="search" name="q" placeholder="IP, host or URL" aria-label="Search indicators">
+      <select name="type" aria-label="Type"><option value="">All types</option><option value="ip">IP addresses</option><option value="url">URLs</option></select>
+      <select name="severity" aria-label="Severity"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+      <a class="button" href="/api/blocklist.txt?min_score=65" download="blocklist.txt">Download IP blocklist (high and above)</a>
+    </form>
+    <div id="indicators-table" class="card scroll"></div>
+    <div class="pager" id="indicators-pager"></div>
+  </section>
+
+  <section id="view-scan" hidden>
+    <h1>Scan logs and text</h1>
+    <p class="lede">Paste firewall logs, an email or a report. Every IP, URL, domain and CVE in it is checked against the threat data on this server. Nothing you paste is stored or sent elsewhere.</p>
+    <form id="scan-form">
+      <textarea id="scan-text" rows="10" aria-label="Text to scan" spellcheck="false" placeholder="Paste text here"></textarea>
+      <div class="filters">
+        <button class="primary">Scan</button>
+        <label class="button">Load a file<input type="file" id="scan-file" class="sr"></label>
+      </div>
+    </form>
+    <div id="scan-result" role="status"></div>
+  </section>
+
+  <section id="view-watchlist" hidden>
+    <h1>Watchlist</h1>
+    <p class="lede">Add your own IPs, network ranges and domains, or the products you run. You get an alert when one shows up in a threat feed.</p>
+    <form class="filters" id="watch-form">
+      <input name="value" required minlength="2" maxlength="500" placeholder="203.0.113.0/24, example.com or Fortinet" aria-label="What to watch">
+      <input name="note" maxlength="500" placeholder="Note (optional)" aria-label="Note">
+      <button class="primary">Watch</button>
+    </form>
+    <p id="watch-message" role="status"></p>
+    <div id="watch-table" class="card scroll"></div>
+  </section>
+</main>
+<div id="tooltip" hidden></div>
+</body>
+</html>

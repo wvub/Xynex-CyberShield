@@ -1,0 +1,285 @@
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from cybershield.__main__ import is_loopback
+from cybershield.app import create_app
+from cybershield.config import Settings
+from cybershield.engine import Broker, Engine
+from cybershield.extract import classify, extract, normalize_url
+from cybershield.feeds import FEEDS, FeedError, Indicator, parse_feodo, parse_ipsum, parse_kev, parse_urlhaus
+from cybershield.store import Store
+
+TODAY = datetime.now(UTC).date()
+
+
+def ago(days):
+    return (TODAY - timedelta(days=days)).isoformat()
+
+
+def kev(*rows):
+    return json.dumps({"vulnerabilities": [
+        {"cveID": cve, "vendorProject": vendor, "product": "Thing", "vulnerabilityName": f"{vendor} flaw",
+         "dateAdded": added, "dueDate": "", "knownRansomwareCampaignUse": ransom}
+        for cve, vendor, added, ransom in rows]}).encode()
+
+
+def ip(value, confidence=0.9):
+    return Indicator("ip", value, confidence, "Bad", "why")
+
+
+def url(value, confidence=0.9):
+    normal, host = normalize_url(value)
+    return Indicator("url", normal, confidence, "Malware", "Online", host)
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(db_path=str(tmp_path / "t.db"), poll=False, password="", webhook_url="", ipsum_min_level=3)
+
+
+@pytest.fixture
+def store(settings):
+    return Store(settings.db_path)
+
+
+@pytest.fixture
+def client(settings, store):
+    with TestClient(create_app(settings), base_url="http://localhost") as c:
+        yield c
+
+
+# ---- extraction
+
+@pytest.mark.parametrize("text,expected", [
+    ("1.2.3.4", ("ip", "1.2.3.4")),
+    ("1.2.3[.]4", ("ip", "1.2.3.4")),
+    ("2001:DB8::1", ("ip", "2001:db8::1")),
+    ("10.0.0.7/8", ("cidr", "10.0.0.0/8")),
+    ("Evil[.]Example.com", ("domain", "evil.example.com")),
+    ("hxxps://Evil.com:443/A?b=C", ("url", "https://evil.com/A?b=C")),
+    ("cve-2024-12345", ("cve", "CVE-2024-12345")),
+    ("Fortinet", ("keyword", "Fortinet")),
+])
+def test_classify(text, expected):
+    assert classify(text) == expected
+
+
+def test_extract_finds_indicators_with_counts_and_lines():
+    found = extract("12:30:01 src=1.2.3.4:443 ok\n1.2.3.4 hit hxxp://bad[.]test/x.exe, CVE-2024-1234\n"
+                    "v 1.2.3.4.5 999.1.1.1 [2001:db8::9]")
+    assert found[("ip", "1.2.3.4")] == {"count": 2, "line": 1}
+    assert found[("url", "http://bad.test/x.exe")]["line"] == 2
+    assert ("domain", "bad.test") in found and ("cve", "CVE-2024-1234") in found
+    assert {v for k, v in found if k == "ip"} == {"1.2.3.4", "2001:db8::9"}
+
+
+def test_extract_stays_fast_on_hostile_input():
+    start = datetime.now()
+    for chunk in ("a.", "1.", "a:", "-a", "http://", "CVE-"):
+        extract(chunk * 200_000)
+    assert (datetime.now() - start).total_seconds() < 15
+
+
+# ---- parsing
+
+def test_parse_ipsum_applies_minimum_level(settings):
+    items = parse_ipsum(b"# comment\n1.1.1.1\t2\n2.2.2.2\t3\n3.3.3.3\t11\njunk\t9\n", settings)
+    assert [(i.value, i.confidence) for i in items] == [("2.2.2.2", 0.4), ("3.3.3.3", 0.9)]
+
+
+def test_parse_ipsum_rejects_error_page(settings):
+    with pytest.raises(FeedError):
+        parse_ipsum(b"<html>Down for maintenance</html>", settings)
+
+
+def test_parse_feodo(settings):
+    body = json.dumps([{"ip_address": "5.5.5.5", "port": 443, "status": "online", "malware": "Emotet", "country": "DE"}])
+    item, = parse_feodo(body.encode(), settings)
+    assert (item.value, item.threat, item.confidence) == ("5.5.5.5", "Emotet C2", 0.95)
+    assert parse_feodo(b"[]", settings) == []
+
+
+def test_parse_urlhaus(settings):
+    body = json.dumps({"1": [{"url": "http://Bad.test/a", "url_status": "offline", "threat": "malware_download", "tags": None}]})
+    item, = parse_urlhaus(body.encode(), settings)
+    assert (item.value, item.host, item.confidence) == ("http://bad.test/a", "bad.test", 0.5)
+
+
+# ---- storage
+
+def test_agreement_raises_score_and_removal_lowers_it(store):
+    store.ingest(FEEDS["ipsum"], [ip("1.1.1.1", 0.6)], {})
+    store.ingest(FEEDS["feodo"], [ip("1.1.1.1", 0.6), ip("2.2.2.2", 0.6)], {})
+    item = store.indicators(q="1.1.1.1")["items"][0]
+    assert (item["score"], item["severity"], len(item["sources"])) == (84, "high", 2)
+
+    store.ingest(FEEDS["feodo"], [], {})
+    items = store.indicators()["items"]
+    assert [(i["value"], i["score"]) for i in items] == [("1.1.1.1", 60)]
+
+
+def test_first_load_is_one_event_then_changes_are_itemised(store):
+    first = store.ingest(FEEDS["ipsum"], [ip("1.1.1.1")], {})
+    assert [e["kind"] for e in first["events"]] == ["feed"]
+    second = store.ingest(FEEDS["ipsum"], [ip("1.1.1.1"), ip("2.2.2.2"), ip("3.3.3.3", 0.4)], {})
+    assert [e["title"] for e in second["events"]] == ["2.2.2.2", "IPsum aggregated blacklists updated"]
+    assert store.ingest(FEEDS["ipsum"], [ip("1.1.1.1"), ip("2.2.2.2"), ip("3.3.3.3", 0.4)], {})["events"] == []
+
+
+def test_watchlist_backfills_and_alerts_once(store, settings):
+    store.ingest(FEEDS["ipsum"], [ip("10.1.2.3")], {})
+    assert [a["ref"] for a in store.add_watch("10.1.0.0/16", "")["alerts"]] == ["10.1.2.3"]
+    items = [ip("10.1.2.3"), ip("10.1.9.9"), ip("10.2.0.1")]
+    assert [a["ref"] for a in store.ingest(FEEDS["ipsum"], items, {})["alerts"]] == ["10.1.9.9"]
+    assert store.ingest(FEEDS["ipsum"], items, {})["alerts"] == []
+    with pytest.raises(ValueError):
+        store.add_watch("10.1.5.5/16", "same network")
+
+
+def test_domain_watch_matches_subdomains_only(store):
+    store.ingest(FEEDS["urlhaus"], [url("http://a.corp.test/x"), url("http://notcorp.test/x")], {})
+    assert [a["ref"] for a in store.add_watch("corp.test", "")["alerts"]] == ["http://a.corp.test/x"]
+
+
+def test_keyword_watch_matches_whole_words_and_recent_only(store, settings):
+    rows = parse_kev(kev(("CVE-2024-0001", "SAP", ago(5), "Known"), ("CVE-2024-0002", "Sapphire", ago(5), "Unknown"),
+                         ("CVE-2020-0003", "SAP", ago(400), "Unknown")), settings)
+    store.ingest(FEEDS["kev"], rows, {})
+    alert, = store.add_watch("sap", "")["alerts"]
+    assert (alert["ref"], alert["severity"]) == ("CVE-2024-0001", "critical")
+    assert len(store.add_watch("CVE-2020-0003", "")["alerts"]) == 1
+
+
+@pytest.mark.parametrize("period,buckets", [("30d", 30), ("90d", 13), ("12m", 12)])
+def test_summary_counts_every_vuln_in_period(store, settings, period, buckets):
+    rows = [(f"CVE-2024-{1000 + n}", "V", ago(n), "Unknown") for n in (0, 6, 7, 29)] + [("CVE-2001-0001", "V", "2001-01-01", "Known")]
+    store.ingest(FEEDS["kev"], parse_kev(kev(*rows), settings), {})
+    result = store.summary(period)["period"]
+    assert len(result["trend"]) == buckets
+    assert result["vulns"] == sum(v["count"] for v in result["vendors"]) == 4
+
+
+def test_scan_does_not_condemn_shared_hosts(store):
+    store.ingest(FEEDS["urlhaus"], [url("https://github.com/evil/x.exe")], {})
+    assert store.scan("https://github.com/evil/x.exe")["hits"][0]["severity"] == "critical"
+    hit, = store.scan("see github.com for docs")["hits"]
+    assert hit["severity"] == "medium" and "Hosts 1 known" in hit["reason"]
+
+
+# ---- engine
+
+def run_engine(settings, store, handler, *feeds):
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            engine = Engine(settings, store, http)
+            return [await engine.run(FEEDS[f]) for f in feeds]
+    return asyncio.run(go())
+
+
+def test_failure_keeps_data_and_logs_once(store, settings):
+    store.ingest(FEEDS["ipsum"], [ip("1.1.1.1")], {})
+    for body in (httpx.Response(500), httpx.Response(200, text="<html>")):
+        assert run_engine(settings, store, lambda _: body, "ipsum") == [False]
+    assert store.indicators()["total"] == 1
+    assert sum(e["title"].endswith("unavailable") for e in store.events(50)) == 1
+
+
+@pytest.mark.parametrize("body", [b"{}", b"[]", b"[1]", b"null", b"not json", b'{"vulnerabilities":[{}]}'])
+@pytest.mark.parametrize("feed", ["kev", "feodo", "urlhaus"])
+def test_malformed_responses_never_escape(store, settings, feed, body):
+    ok, = run_engine(settings, store, lambda _: httpx.Response(200, content=body), feed)
+    assert ok is (feed == "feodo" and body == b"[]")
+
+
+def test_mirror_and_etag(store, settings):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.host == "www.cisa.gov":
+            return httpx.Response(403)
+        if request.headers.get("if-none-match") == "v1":
+            return httpx.Response(304)
+        return httpx.Response(200, content=kev(("CVE-2024-0001", "SAP", ago(1), "Known")), headers={"etag": "v1"})
+
+    assert run_engine(settings, store, handler, "kev", "kev") == [True, True]
+    assert "if-none-match" not in seen[2].headers  # an etag belongs to the host that issued it
+    assert store.vulns()["total"] == 1
+
+
+def test_webhook_gets_a_digest(store, settings):
+    posts = []
+
+    def handler(request):
+        if request.method == "POST":
+            posts.append(json.loads(request.content))
+            return httpx.Response(500)  # must not break ingest
+        return httpx.Response(200, text="9.9.9.9\t8\n")
+
+    store.add_watch("9.9.9.9", "")
+    hooked = Settings(db_path=settings.db_path, webhook_url="http://hook.test/x", ipsum_min_level=3)
+    assert run_engine(hooked, store, handler, "ipsum") == [True]
+    assert len(posts) == 1 and "9.9.9.9" in posts[0]["text"]
+
+
+def test_broker_delivers_and_drops_stalled_clients():
+    async def go():
+        broker = Broker()
+        stream = broker.subscribe()
+        await anext(stream)
+        broker.publish("feed", {"name": "kev"})
+        assert await anext(stream) == 'event: feed\ndata: {"name": "kev"}\n\n'
+        for n in range(300):
+            broker.publish("feed", n)
+        assert not broker.queues
+        assert len([m async for m in stream]) == 199
+    asyncio.run(go())
+
+
+# ---- API
+
+def test_api_round_trip(client, store):
+    store.ingest(FEEDS["ipsum"], [ip("1.1.1.1"), ip("2.2.2.2", 0.4)], {})
+    assert client.get("/api/blocklist.txt").text == "1.1.1.1\n"
+    assert client.get("/api/indicators", params={"q": "%"}).json()["total"] == 0
+    assert client.get("/api/indicators", params={"severity": "critical", "source": "ipsum"}).json()["total"] == 1
+    watch = client.post("/api/watchlist", json={"value": " 1.1.1.1 "}).json()
+    assert client.post("/api/watchlist", json={"value": "1.1.1.1"}).status_code == 409
+    alert, = client.get("/api/alerts").json()
+    assert client.post(f"/api/alerts/{alert['id']}/ack").status_code == 200
+    assert client.get("/api/alerts").json() == []
+    assert client.delete(f"/api/watchlist/{watch['id']}").status_code == 204
+    assert client.get("/api/alerts", params={"include_acked": True}).json() == []
+    assert client.post("/api/feeds/nope/refresh").status_code == 404
+    assert client.post("/api/feeds/ipsum/refresh").status_code == 429
+    assert client.get("/").headers["content-security-policy"].startswith("default-src 'self'")
+
+
+def test_no_password_serves_local_names_only(client):
+    assert client.get("/api/feeds", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+    assert client.get("/api/feeds", headers={"Host": "[::1]:8000"}).status_code == 200
+    assert client.get("/api/feeds", headers={"Host": "attacker.test"}).status_code == 403
+
+
+def test_cross_site_writes_refused(client):
+    assert client.post("/api/alerts/ack", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+
+
+def test_password(settings):
+    app = create_app(Settings(db_path=settings.db_path, poll=False, password="s3crét"))
+    with TestClient(app, base_url="http://shield.example") as c:
+        assert c.get("/healthz").status_code == 200
+        assert c.get("/").status_code == c.get("/static/app.js").status_code == 401
+        assert c.get("/", auth=("x", "wrong")).status_code == 401
+        assert c.get("/", headers={"Authorization": "Basic !"}).status_code == 401
+        assert c.get("/", auth=("anyone", "s3crét".encode())).status_code == 200
+
+
+def test_loopback_check():
+    assert is_loopback("127.0.0.1") and is_loopback("::1") and is_loopback("localhost")
+    assert not is_loopback("0.0.0.0") and not is_loopback("shield.example")

@@ -1,0 +1,11 @@
+services:
+  cybershield:
+    build: .
+    ports: ["8000:8000"]
+    volumes: ["cybershield-data:/data"]
+    environment:
+      XYNEX_PASSWORD: ${XYNEX_PASSWORD:?set XYNEX_PASSWORD}
+      XYNEX_WEBHOOK_URL: ${XYNEX_WEBHOOK_URL:-}
+    restart: unless-stopped
+volumes:
+  cybershield-data:

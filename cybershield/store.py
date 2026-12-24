@@ -1,0 +1,426 @@
+"""SQLite storage: ingest, scoring, watchlist matching and queries."""
+import ipaddress
+import re
+import sqlite3
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+from .extract import classify, extract
+from .feeds import FEEDS, Feed, Indicator, Vulnerability
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS indicators (
+  id INTEGER PRIMARY KEY, type TEXT NOT NULL, value TEXT NOT NULL, host TEXT NOT NULL,
+  score INTEGER NOT NULL DEFAULT 0, severity TEXT NOT NULL DEFAULT 'low',
+  first_seen TEXT NOT NULL, UNIQUE (type, value));
+CREATE INDEX IF NOT EXISTS indicators_score ON indicators (score DESC, first_seen DESC, id DESC);
+CREATE INDEX IF NOT EXISTS indicators_host ON indicators (host) WHERE host != '';
+CREATE TABLE IF NOT EXISTS sightings (
+  indicator_id INTEGER NOT NULL REFERENCES indicators ON DELETE CASCADE, source TEXT NOT NULL,
+  confidence REAL NOT NULL, threat TEXT NOT NULL, detail TEXT NOT NULL,
+  PRIMARY KEY (indicator_id, source)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS vulns (
+  cve TEXT PRIMARY KEY, vendor TEXT NOT NULL, product TEXT NOT NULL, name TEXT NOT NULL,
+  description TEXT NOT NULL, action TEXT NOT NULL, date_added TEXT NOT NULL, due_date TEXT NOT NULL,
+  ransomware INTEGER NOT NULL, severity TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS vulns_added ON vulns (date_added DESC);
+CREATE TABLE IF NOT EXISTS feeds (
+  name TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending', last_run TEXT, last_success TEXT,
+  error TEXT NOT NULL DEFAULT '', items INTEGER NOT NULL DEFAULT 0,
+  url TEXT NOT NULL DEFAULT '', etag TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL, severity TEXT NOT NULL,
+  title TEXT NOT NULL, detail TEXT NOT NULL, ref TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS watchlist (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, note TEXT NOT NULL,
+  created TEXT NOT NULL, UNIQUE (kind, value));
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, watch_id INTEGER NOT NULL REFERENCES watchlist ON DELETE CASCADE,
+  severity TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, ref TEXT NOT NULL,
+  acked INTEGER NOT NULL DEFAULT 0, UNIQUE (watch_id, ref));
+"""
+
+SEVERITIES = ("critical", "high", "medium", "low")
+MAX_ITEM_EVENTS = 25  # per feed run, so one big update can't flood the activity stream
+KEEP_EVENTS = 5000
+BACKFILL_DAYS = 90  # how far back a new keyword watch looks for vulnerabilities
+
+
+def severity_for(score: int) -> str:
+    return "critical" if score >= 85 else "high" if score >= 65 else "medium" if score >= 40 else "low"
+
+
+class _Combine:
+    """Noisy-OR: each source independently raises the score, which never exceeds 100."""
+
+    def __init__(self):
+        self.miss = 1.0
+
+    def step(self, confidence):
+        self.miss *= 1 - confidence
+
+    def finalize(self):
+        return round(100 * (1 - self.miss))
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def today() -> date:
+    return datetime.now(UTC).date()
+
+
+def _like(text: str) -> str:
+    return "%" + re.sub(r"([\\%_])", r"\\\1", text) + "%"
+
+
+class Watch:
+    """A watchlist entry compiled for matching."""
+
+    def __init__(self, row):
+        self.id, self.kind, self.value = row["id"], row["kind"], row["value"]
+        if self.kind in ("ip", "cidr"):
+            self.network = ipaddress.ip_network(self.value)
+        elif self.kind in ("keyword", "cve"):
+            self.pattern = re.compile(rf"(?<!\w){re.escape(self.value)}(?!\w)", re.I)
+
+    def matches_indicator(self, type_: str, value: str, host: str) -> bool:
+        if self.kind == "url":
+            return type_ == "url" and value == self.value
+        if self.kind == "domain":
+            return host == self.value or host.endswith("." + self.value)
+        if self.kind in ("ip", "cidr"):
+            try:
+                return ipaddress.ip_address(value if type_ == "ip" else host) in self.network
+            except ValueError:
+                return False
+        return False
+
+    def matches_vuln(self, v) -> bool:
+        return self.kind in ("keyword", "cve") and bool(
+            self.pattern.search(f"{v['cve']} | {v['vendor']} {v['product']} | {v['name']}"))
+
+
+class Store:
+    def __init__(self, path: str):
+        self.path = path
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+            db.executemany("INSERT OR IGNORE INTO feeds (name) VALUES (?)", [(n,) for n in FEEDS])
+
+    @contextmanager
+    def _connect(self, write: bool = False):
+        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA synchronous=NORMAL")
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+            yield db
+            if write:
+                db.execute("COMMIT")
+        finally:
+            db.close()  # rolls back if we never committed
+
+    # ---- ingest ----------------------------------------------------------------
+
+    def ingest(self, feed: Feed, items: list, cache: dict) -> dict:
+        """Replace this feed's snapshot. Returns the new events and alerts."""
+        with self._connect(write=True) as db:
+            first = db.execute("SELECT last_success FROM feeds WHERE name=?", (feed.name,)).fetchone()[0] is None
+            if feed.kind == "vulns":
+                total, new, vanished = self._put_vulns(db, items)
+            else:
+                total, new, vanished = self._put_indicators(db, feed.name, items)
+
+            events = []
+            if first:
+                # The initial load is history, not news: one line rather than thousands.
+                events.append(("feed", "info", f"{feed.label} connected", f"{total:,} entries loaded", feed.name))
+            elif new or vanished:
+                notable = [n for n in new if n["severity"] in ("critical", "high")]
+                notable.sort(key=lambda n: SEVERITIES.index(n["severity"]))
+                events += [(feed.kind, n["severity"], n["title"], n["detail"], n["ref"])
+                           for n in reversed(notable[:MAX_ITEM_EVENTS])]
+                events.append(("feed", "info", f"{feed.label} updated",
+                               f"{len(new):,} new, {vanished:,} removed", feed.name))
+            watches = [Watch(r) for r in db.execute("SELECT * FROM watchlist")]
+            if first:
+                new = [n for n in new if feed.kind == "indicators" or self._recent(n["row"])]
+            alerts = self._raise_alerts(db, watches, new)
+            stamp = now()
+            db.execute("UPDATE feeds SET status='ok', error='', last_run=?, last_success=?, items=?, url=?, etag=?"
+                       " WHERE name=?", (stamp, stamp, total, cache.get("url", ""), cache.get("etag", ""), feed.name))
+            saved = self._log(db, events)
+        return {"events": saved, "alerts": alerts}
+
+    def _put_vulns(self, db, items: list[Vulnerability]):
+        known = {r[0] for r in db.execute("SELECT cve FROM vulns")}
+        rows = {v.cve: dict(cve=v.cve, vendor=v.vendor, product=v.product, name=v.name,
+                            description=v.description, action=v.action, date_added=v.date_added,
+                            due_date=v.due_date, ransomware=int(v.ransomware),
+                            severity="critical" if v.ransomware else "high") for v in items}
+        db.executemany(
+            "INSERT OR REPLACE INTO vulns VALUES (:cve,:vendor,:product,:name,:description,:action,"
+            ":date_added,:due_date,:ransomware,:severity)", rows.values())
+        gone = known - rows.keys()
+        db.executemany("DELETE FROM vulns WHERE cve=?", [(c,) for c in gone])
+        return len(rows), [self._vuln_hit(r) for c, r in rows.items() if c not in known], len(gone)
+
+    def _put_indicators(self, db, source: str, items: list[Indicator]):
+        db.execute("CREATE TEMP TABLE incoming (type, value, host, confidence, threat, detail,"
+                   " PRIMARY KEY (type, value))")
+        # Keep the most confident row if a feed repeats an indicator.
+        db.executemany("INSERT OR REPLACE INTO incoming VALUES (?,?,?,?,?,?)",
+                       [(i.type, i.value, i.host, i.confidence, i.threat, i.detail)
+                        for i in sorted(items, key=lambda i: i.confidence)])
+        last_id = db.execute("SELECT COALESCE(MAX(id), 0) FROM indicators").fetchone()[0]
+        db.execute("INSERT OR IGNORE INTO indicators (type, value, host, first_seen)"
+                   " SELECT type, value, host, ? FROM incoming", (now(),))
+        db.execute("INSERT OR REPLACE INTO sightings SELECT i.id, ?, n.confidence, n.threat, n.detail"
+                   " FROM incoming n JOIN indicators i USING (type, value)", (source,))
+        db.execute("DELETE FROM sightings WHERE source=? AND indicator_id NOT IN"
+                   " (SELECT i.id FROM incoming n JOIN indicators i USING (type, value))", (source,))
+        vanished = db.execute("DELETE FROM indicators WHERE id NOT IN"
+                              " (SELECT indicator_id FROM sightings)").rowcount
+        db.create_aggregate("combine", 1, _Combine)
+        db.create_function("severity_for", 1, severity_for, deterministic=True)
+        db.execute("UPDATE indicators SET score=s.score, severity=severity_for(s.score) FROM"
+                   " (SELECT indicator_id, combine(confidence) score FROM sightings GROUP BY 1) s"
+                   " WHERE s.indicator_id=indicators.id AND s.score != indicators.score")
+        new = [self._indicator_hit(r) for r in db.execute(
+            "SELECT i.*, s.threat, s.detail FROM indicators i JOIN sightings s ON s.indicator_id=i.id"
+            " WHERE i.id > ? AND s.source=?", (last_id, source))]
+        total = db.execute("SELECT COUNT(*) FROM incoming").fetchone()[0]
+        db.execute("DROP TABLE incoming")
+        return total, new, vanished
+
+    @staticmethod
+    def _vuln_hit(row) -> dict:
+        return {"row": row, "ref": row["cve"], "severity": row["severity"],
+                "title": f"{row['cve']} exploited in the wild", "detail": row["name"]}
+
+    @staticmethod
+    def _indicator_hit(row) -> dict:
+        return {"row": row, "ref": row["value"], "severity": row["severity"],
+                "title": row["value"], "detail": f"{row['threat']} · {row['detail']}"}
+
+    @staticmethod
+    def _recent(row) -> bool:
+        return row["date_added"] >= (today() - timedelta(days=BACKFILL_DAYS)).isoformat()
+
+    def _raise_alerts(self, db, watches: list[Watch], hits: list[dict]) -> list[dict]:
+        out = []
+        for hit in hits if watches else ():
+            row = hit["row"]
+            is_vuln = "cve" in row.keys()
+            for watch in watches:
+                if not (watch.matches_vuln(row) if is_vuln
+                        else watch.matches_indicator(row["type"], row["value"], row["host"])):
+                    continue
+                alert = {"ts": now(), "watch_id": watch.id, "severity": hit["severity"],
+                         "title": f"{watch.value}: {hit['title']}", "detail": hit["detail"], "ref": hit["ref"]}
+                cursor = db.execute("INSERT OR IGNORE INTO alerts (ts, watch_id, severity, title, detail, ref)"
+                                    " VALUES (:ts,:watch_id,:severity,:title,:detail,:ref)", alert)
+                if cursor.rowcount:
+                    out.append({"id": cursor.lastrowid, "acked": 0, **alert})
+        return out
+
+    def _log(self, db, events: list[tuple]) -> list[dict]:
+        out = []
+        for kind, severity, title, detail, ref in events:
+            event = {"ts": now(), "kind": kind, "severity": severity, "title": title, "detail": detail, "ref": ref}
+            event["id"] = db.execute("INSERT INTO events (ts, kind, severity, title, detail, ref) VALUES"
+                                     " (:ts,:kind,:severity,:title,:detail,:ref)", event).lastrowid
+            out.append(event)
+        db.execute("DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events) - ?", (KEEP_EVENTS,))
+        return out
+
+    # ---- feed state ------------------------------------------------------------
+
+    def feed_unchanged(self, name: str) -> None:
+        with self._connect(write=True) as db:
+            db.execute("UPDATE feeds SET status='ok', error='', last_run=?, last_success=? WHERE name=?",
+                       (now(), now(), name))
+
+    def feed_failed(self, name: str, error: str) -> list[dict]:
+        """Record a failure; existing data is kept. Logs an event only when a feed first breaks."""
+        with self._connect(write=True) as db:
+            was = db.execute("SELECT status FROM feeds WHERE name=?", (name,)).fetchone()[0]
+            db.execute("UPDATE feeds SET status='error', error=?, last_run=? WHERE name=?", (error, now(), name))
+            if was == "error":
+                return []
+            return self._log(db, [("feed", "warning", f"{FEEDS[name].label} unavailable", error, name)])
+
+    def feeds(self) -> list[dict]:
+        with self._connect() as db:
+            rows = {r["name"]: dict(r) for r in db.execute("SELECT * FROM feeds")}
+        return [{**rows[f.name], "label": f.label, "interval": f.interval} for f in FEEDS.values()]
+
+    # ---- queries ---------------------------------------------------------------
+
+    def summary(self, period: str) -> dict:
+        end = today()
+        if period == "12m":
+            starts = [date(end.year + (end.month - 1 - back) // 12, (end.month - 1 - back) % 12 + 1, 1)
+                      for back in range(11, -1, -1)]
+        elif period == "90d":
+            starts = [end - timedelta(days=7 * n - 1) for n in range(13, 0, -1)]
+        else:
+            starts = [end - timedelta(days=n) for n in range(29, -1, -1)]
+        since = starts[0].isoformat()
+        buckets = [{"start": s.isoformat(), "count": 0} for s in starts]
+        with self._connect() as db:
+            for added, count in db.execute(
+                    "SELECT date_added, COUNT(*) FROM vulns WHERE date_added >= ? GROUP BY 1", (since,)):
+                next(b for b in reversed(buckets) if b["start"] <= added)["count"] += count
+            severity = dict(db.execute("SELECT severity, COUNT(*) FROM indicators GROUP BY 1").fetchall())
+            alerts = dict(db.execute("SELECT severity, COUNT(*) FROM alerts WHERE acked=0 GROUP BY 1").fetchall())
+            return {
+                "indicators": sum(severity.values()),
+                "indicators_by_severity": [{"severity": s, "count": severity.get(s, 0)} for s in SEVERITIES],
+                "open_alerts": sum(alerts.values()),
+                "critical_alerts": alerts.get("critical", 0),
+                "vulns_total": db.execute("SELECT COUNT(*) FROM vulns").fetchone()[0],
+                "vulns_7d": db.execute("SELECT COUNT(*) FROM vulns WHERE date_added >= ?",
+                                       ((end - timedelta(days=6)).isoformat(),)).fetchone()[0],
+                "ransomware_total": db.execute("SELECT COUNT(*) FROM vulns WHERE ransomware").fetchone()[0],
+                "period": {
+                    "since": since,
+                    "vulns": sum(b["count"] for b in buckets),
+                    "trend": buckets,
+                    "vendors": [dict(r) for r in db.execute(
+                        "SELECT vendor, COUNT(*) count FROM vulns WHERE date_added >= ? GROUP BY 1"
+                        " ORDER BY 2 DESC, 1 LIMIT 8", (since,))],
+                },
+            }
+
+    def _with_sources(self, db, rows) -> list[dict]:
+        out = [dict(r) for r in rows]
+        for item in out:
+            item["sources"] = [dict(r) for r in db.execute(
+                "SELECT source, confidence, threat, detail FROM sightings WHERE indicator_id=?"
+                " ORDER BY confidence DESC", (item["id"],))]
+        return out
+
+    def indicators(self, q="", type_="", severity="", source="", limit=50, offset=0) -> dict:
+        where, args = ["1"], []
+        if q:
+            where.append("value LIKE ? ESCAPE '\\'")
+            args.append(_like(q))
+        if type_:
+            where.append("type=?")
+            args.append(type_)
+        if severity:
+            where.append("severity=?")
+            args.append(severity)
+        if source:
+            where.append("id IN (SELECT indicator_id FROM sightings WHERE source=?)")
+            args.append(source)
+        clause = " AND ".join(where)
+        with self._connect() as db:
+            total = db.execute(f"SELECT COUNT(*) FROM indicators WHERE {clause}", args).fetchone()[0]
+            rows = db.execute(f"SELECT * FROM indicators WHERE {clause}"
+                              " ORDER BY score DESC, first_seen DESC, id DESC LIMIT ? OFFSET ?",
+                              (*args, limit, offset)).fetchall()
+            return {"total": total, "items": self._with_sources(db, rows)}
+
+    def vulns(self, q="", ransomware=False, limit=50, offset=0) -> dict:
+        where, args = ["1"], []
+        if q:
+            where.append("(cve || ' ' || vendor || ' ' || product || ' ' || name) LIKE ? ESCAPE '\\'")
+            args.append(_like(q))
+        if ransomware:
+            where.append("ransomware=1")
+        clause = " AND ".join(where)
+        with self._connect() as db:
+            total = db.execute(f"SELECT COUNT(*) FROM vulns WHERE {clause}", args).fetchone()[0]
+            rows = db.execute(f"SELECT * FROM vulns WHERE {clause} ORDER BY date_added DESC, cve DESC"
+                              " LIMIT ? OFFSET ?", (*args, limit, offset))
+            return {"total": total, "items": [dict(r) for r in rows]}
+
+    def blocklist(self, min_score: int) -> list[str]:
+        with self._connect() as db:
+            return [r[0] for r in db.execute(
+                "SELECT value FROM indicators WHERE type='ip' AND score >= ? ORDER BY score DESC, value",
+                (min_score,))]
+
+    def scan(self, text: str) -> dict:
+        """Check every indicator in some text. A domain is reported when it hosts known malware URLs,
+        which for shared hosting does not mean the whole domain is malicious."""
+        found = extract(text)
+        hits = []
+        with self._connect() as db:
+            for (kind, value), seen in found.items():
+                base = {"kind": kind, "value": value, **seen}
+                if kind == "cve":
+                    row = db.execute("SELECT * FROM vulns WHERE cve=?", (value,)).fetchone()
+                    if row:
+                        hits.append({**base, "severity": row["severity"], "reason": row["name"]})
+                    continue
+                if kind != "domain":
+                    row = db.execute("SELECT * FROM indicators WHERE type=? AND value=?", (kind, value)).fetchone()
+                    if row:
+                        item = self._with_sources(db, [row])[0]
+                        reason = "; ".join(f"{s['threat']} ({s['source']}: {s['detail']})" for s in item["sources"])
+                        hits.append({**base, "severity": row["severity"], "score": row["score"], "reason": reason})
+                        continue
+                if kind != "url":
+                    urls = db.execute("SELECT COUNT(*) FROM indicators WHERE host=?", (value,)).fetchone()[0]
+                    if urls:
+                        hits.append({**base, "severity": "medium",
+                                     "reason": f"Hosts {urls} known malware URL{'s' * (urls != 1)}"})
+        hits.sort(key=lambda h: (SEVERITIES.index(h["severity"]), -h["count"]))
+        return {"checked": len(found), "hits": hits}
+
+    def events(self, limit: int) -> list[dict]:
+        with self._connect() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))]
+
+    # ---- watchlist and alerts --------------------------------------------------
+
+    def watchlist(self) -> list[dict]:
+        with self._connect() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT w.*, (SELECT COUNT(*) FROM alerts WHERE watch_id=w.id) alerts"
+                " FROM watchlist w ORDER BY id DESC")]
+
+    def add_watch(self, value: str, note: str) -> dict:
+        """Add an entry and match it against what is already known. Raises ValueError if present."""
+        kind, value = classify(value)
+        with self._connect(write=True) as db:
+            try:
+                watch_id = db.execute("INSERT INTO watchlist (kind, value, note, created) VALUES (?,?,?,?)",
+                                      (kind, value, note, now())).lastrowid
+            except sqlite3.IntegrityError:
+                raise ValueError(f"{value} is already on the watchlist") from None
+            watch = Watch({"id": watch_id, "kind": kind, "value": value})
+            if kind in ("keyword", "cve"):
+                hits = [self._vuln_hit(r) for r in db.execute("SELECT * FROM vulns")
+                        if kind == "cve" or self._recent(r)]
+            else:
+                hits = [self._indicator_hit(r) for r in db.execute(
+                    "SELECT i.*, s.threat, s.detail FROM indicators i JOIN sightings s ON s.indicator_id=i.id"
+                    " GROUP BY i.id HAVING s.confidence = MAX(s.confidence)")]
+            alerts = self._raise_alerts(db, [watch], hits)
+        return {"id": watch_id, "kind": kind, "value": value, "note": note, "alerts": alerts}
+
+    def remove_watch(self, watch_id: int) -> bool:
+        with self._connect(write=True) as db:
+            return db.execute("DELETE FROM watchlist WHERE id=?", (watch_id,)).rowcount > 0
+
+    def alerts(self, include_acked: bool, limit: int) -> list[dict]:
+        with self._connect() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT * FROM alerts WHERE acked <= ? ORDER BY acked, id DESC LIMIT ?", (int(include_acked), limit))]
+
+    def ack(self, alert_id: int | None) -> int:
+        with self._connect(write=True) as db:
+            if alert_id is None:
+                return db.execute("UPDATE alerts SET acked=1 WHERE acked=0").rowcount
+            return db.execute("UPDATE alerts SET acked=1 WHERE id=?", (alert_id,)).rowcount
