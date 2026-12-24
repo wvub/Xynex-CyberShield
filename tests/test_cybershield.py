@@ -39,7 +39,7 @@ def url(value, confidence=0.9):
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(db_path=str(tmp_path / "t.db"), poll=False, password="", webhook_url="", ipsum_min_level=3)
+    return Settings(db_path=str(tmp_path / "t.db"), poll=False, password="", webhook_url="", abusech_key="", ipsum_min_level=3)
 
 
 @pytest.fixture
@@ -104,10 +104,15 @@ def test_parse_feodo(settings):
     assert parse_feodo(b"[]", settings) == []
 
 
+URLHAUS_CSV = (b'# URLhaus Database Dump\r\n# id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter\r\n'
+               b'"1","2026-12-24 10:00:00","http://Bad.test/a,b","online","","malware_download","elf,Mozi","https://x.test","me"\r\n'
+               b'"2","2026-12-24 10:00:00","http://old.test/","offline","","malware_download","None","https://x.test","me"\r\n')
+
+
 def test_parse_urlhaus(settings):
-    body = json.dumps({"1": [{"url": "http://Bad.test/a", "url_status": "offline", "threat": "malware_download", "tags": None}]})
-    item, = parse_urlhaus(body.encode(), settings)
-    assert (item.value, item.host, item.confidence) == ("http://bad.test/a", "bad.test", 0.5)
+    first, second = parse_urlhaus(URLHAUS_CSV, settings)
+    assert (first.value, first.host, first.confidence) == ("http://bad.test/a,b", "bad.test", 0.9)
+    assert first.detail == "Online \u00b7 elf, Mozi" and second.detail == "Offline"
 
 
 # ---- storage
@@ -241,6 +246,19 @@ def test_broker_delivers_and_drops_stalled_clients():
     asyncio.run(go())
 
 
+def test_key_is_used_but_never_stored_or_reported(store, settings):
+    keyed = Settings(db_path=settings.db_path, abusech_key="sekret/1", webhook_url="")
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.raw_path)
+        return httpx.Response(200, content=URLHAUS_CSV) if len(seen) == 1 else httpx.Response(403)
+
+    assert run_engine(keyed, store, handler, "urlhaus", "urlhaus") == [True, False]
+    assert seen[0] == b"/v2/files/exports/sekret%2F1/recent.csv"
+    assert "sekret" not in json.dumps([store.feeds(), store.events(50)])
+
+
 # ---- API
 
 def test_api_round_trip(client, store):
@@ -255,6 +273,8 @@ def test_api_round_trip(client, store):
     assert client.get("/api/alerts").json() == []
     assert client.delete(f"/api/watchlist/{watch['id']}").status_code == 204
     assert client.get("/api/alerts", params={"include_acked": True}).json() == []
+    assert [f["name"] for f in client.get("/api/feeds").json() if f["needs_key"]] == ["urlhaus"]
+    assert client.post("/api/feeds/urlhaus/refresh").status_code == 409
     assert client.post("/api/feeds/nope/refresh").status_code == 404
     assert client.post("/api/feeds/ipsum/refresh").status_code == 429
     assert client.get("/").headers["content-security-policy"].startswith("default-src 'self'")

@@ -141,12 +141,15 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 
     @app.get("/api/feeds")
     def feeds():
-        return store.feeds()
+        engine = app.state.engine
+        return [{**f, "needs_key": not engine.enabled(FEEDS[f["name"]])} for f in store.feeds()]
 
     @app.post("/api/feeds/{name}/refresh")
     async def refresh(name: str):
         if name not in FEEDS:
             raise HTTPException(404, "No such feed")
+        if not app.state.engine.enabled(FEEDS[name]):
+            raise HTTPException(409, "This feed needs an abuse.ch key. Set XYNEX_ABUSECH_KEY.")
         result = await app.state.engine.refresh(FEEDS[name])
         if result is None:
             raise HTTPException(429, "This feed was checked less than a minute ago")

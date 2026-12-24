@@ -59,8 +59,11 @@ class Engine:
         self.locks = {name: asyncio.Lock() for name in FEEDS}
         self.tasks: list[asyncio.Task] = []
 
+    def enabled(self, feed: Feed) -> bool:
+        return bool(self.settings.abusech_key) or not feed.needs_key
+
     def start(self) -> None:
-        self.tasks = [asyncio.create_task(self._loop(feed)) for feed in FEEDS.values()]
+        self.tasks = [asyncio.create_task(self._loop(feed)) for feed in FEEDS.values() if self.enabled(feed)]
 
     async def stop(self) -> None:
         for task in self.tasks:
@@ -95,7 +98,7 @@ class Engine:
         async with self.locks[feed.name]:
             try:
                 state = await self._state(feed.name)
-                body, cache = await fetch(self.client, feed, state)
+                body, cache = await fetch(self.client, feed, state, self.settings.abusech_key)
                 if body is None:
                     await asyncio.to_thread(self.store.feed_unchanged, feed.name)
                     self.broker.publish("feed", {"name": feed.name})

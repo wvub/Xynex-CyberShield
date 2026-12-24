@@ -174,10 +174,11 @@ async function loadFeeds() {
   const feeds = await api("feeds");
   const labels = { ok: "Up to date", error: "Failing", pending: "Waiting" };
   $("feeds").replaceChildren(...feeds.map((f) => el("li", {},
-    el("span", {}, f.label), badge(f.status, labels[f.status]),
-    el("span", { className: "detail" }, f.last_success ? `${number(f.items)} entries, checked ${ago(f.last_success)}` : "No data yet",
-      f.error ? `. ${f.error}` : ""),
-    el("button", { className: "quiet", ariaLabel: `Check ${f.label} now`, onclick: act(async (e) => {
+    el("span", {}, f.label), f.needs_key ? badge("pending", "Needs a key") : badge(f.status, labels[f.status]),
+    el("span", { className: "detail" }, f.needs_key ? "Get a free Auth-Key at auth.abuse.ch, then set XYNEX_ABUSECH_KEY"
+      : f.last_success ? `${number(f.items)} entries, checked ${ago(f.last_success)}` : "No data yet",
+      f.error && !f.needs_key ? `. ${f.error}` : ""),
+    f.needs_key ? null : el("button", { className: "quiet", ariaLabel: `Check ${f.label} now`, onclick: act(async (e) => {
       const button = e.target;
       button.disabled = true;
       try { await api(`feeds/${f.name}/refresh`, { method: "POST" }); } finally { button.disabled = false; }

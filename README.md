@@ -4,7 +4,8 @@ Real Time Cybersecurity Threat Intelligence Platform
 
 CyberShield pulls public threat feeds into one place, scores what it finds, and alerts you when
 something you care about appears. It is one Python service with a SQLite database and a built-in
-dashboard. It needs no API keys and no front-end build.
+dashboard. There is no front-end build, and only one
+feed (URLhaus) needs a key, which is free.
 
 ## Run it
 
@@ -33,7 +34,7 @@ With Docker: `XYNEX_PASSWORD=choose-one docker compose up --build`
 | Feed | Provides | Checked every |
 |---|---|---|
 | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | Exploited vulnerabilities | 1 hour |
-| [abuse.ch URLhaus](https://urlhaus.abuse.ch/) | Malware URLs | 10 minutes |
+| [abuse.ch URLhaus](https://urlhaus.abuse.ch/) | Malware URLs (needs a free [Auth-Key](https://auth.abuse.ch/)) | 10 minutes |
 | [abuse.ch Feodo Tracker](https://feodotracker.abuse.ch/) | Botnet control servers | 15 minutes |
 | [IPsum](https://github.com/stamparm/ipsum) | IPs on several blacklists | 6 hours |
 
@@ -60,6 +61,7 @@ Treat scores as a guide:
 | `XYNEX_PASSWORD` | none | Password for the whole app (any username). Required to listen beyond localhost |
 | `XYNEX_HOST`, `XYNEX_PORT` | `127.0.0.1`, `8000` | Listen address |
 | `XYNEX_DB` | `data/cybershield.db` | Database file |
+| `XYNEX_ABUSECH_KEY` | none | Turns on the URLhaus feed |
 | `XYNEX_WEBHOOK_URL` | none | Receives new alerts from feed updates as JSON with a Slack-compatible `text` |
 | `XYNEX_IPSUM_MIN_LEVEL` | `3` | Blacklists an IP must be on to be included |
 
