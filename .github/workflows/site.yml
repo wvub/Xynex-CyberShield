@@ -1,0 +1,72 @@
+name: Update site
+
+on:
+  schedule:
+    - cron: "23 * * * *" # hourly, off the busy top of the hour
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e '.[dev]'
+      - run: pytest
+
+  build:
+    needs: test
+    # Scheduled runs skip the tests; everything else must pass them first.
+    if: ${{ github.ref == 'refs/heads/main' && !cancelled() && needs.test.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install .
+      # The database carries history from one run to the next. Losing it only resets that history.
+      - uses: actions/cache/restore@v5
+        with:
+          path: data
+          key: threat-db-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: threat-db-
+      - run: cybershield-site _site
+        env:
+          XYNEX_ABUSECH_KEY: ${{ secrets.XYNEX_ABUSECH_KEY }}
+      - uses: actions/cache/save@v5
+        with:
+          path: data
+          key: threat-db-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

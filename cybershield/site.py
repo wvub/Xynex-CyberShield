@@ -1,0 +1,79 @@
+"""Builds the static site: polls every feed once and writes the dashboard with its data as files.
+
+    python -m cybershield.site OUT_DIR
+
+The database (XYNEX_DB) carries history between runs: first-seen dates, recent changes, and the last
+good data for any feed that is down.
+"""
+import asyncio
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import httpx
+
+from .config import Settings
+from .engine import Engine
+from .feeds import FEEDS
+from .store import Store, now
+
+STATIC = Path(__file__).parent / "static"
+REQUIRED = ("kev", "ipsum")  # without these there is no site worth publishing
+CSP = ("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; base-uri 'none'; "
+       "form-action 'self'\">\n<meta name=\"referrer\" content=\"no-referrer\">\n")
+
+
+async def poll(settings: Settings, store: Store, client: httpx.AsyncClient | None = None) -> None:
+    async with client or httpx.AsyncClient(timeout=60, follow_redirects=True,
+                                           headers={"User-Agent": "CyberShield/0.1"}) as http:
+        engine = Engine(settings, store, http)
+        await asyncio.gather(*(engine.run(f) for f in FEEDS.values() if engine.enabled(f)))
+
+
+def write_site(settings: Settings, store: Store, out: Path) -> None:
+    feeds = [{**f, "needs_key": FEEDS[f["name"]].needs_key and not settings.abusech_key} for f in store.feeds()]
+    missing = [f["label"] for f in feeds if f["name"] in REQUIRED and not f["items"]]
+    if missing:
+        raise SystemExit(f"Not publishing: no data for {', '.join(missing)}")
+
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(STATIC, out / "static", ignore=shutil.ignore_patterns("index.html"))
+    page = (STATIC / "index.html").read_text("utf-8")
+    page = page.replace("<title>", CSP + "<title>", 1)
+    page = page.replace('<script src="static/app.js"',
+                        '<script src="static/static-api.js" defer></script>\n<script src="static/app.js"', 1)
+    (out / "index.html").write_text(page, "utf-8")
+
+    def dump(name: str, data) -> None:
+        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        (out / "data" / name).write_text(text, "utf-8")
+
+    (out / "data").mkdir()
+    dump("vulns.json", store.vulns(limit=-1)["items"])
+    # Rows are arrays and URLs are defanged, to keep the file small and free of live malware links.
+    dump("indicators.json", [
+        [i["type"], i["value"].replace("http", "hxxp", 1) if i["type"] == "url" else i["value"],
+         i["score"], i["severity"], i["first_seen"],
+         [[s["source"], s["threat"], s["detail"]] for s in i["sources"]]]
+        for i in store.indicators(limit=-1)["items"]])
+    dump("site.json", {
+        "generated": now(), "feeds": feeds, "events": store.events(50),
+        "summary": {period: store.summary(period) for period in ("30d", "90d", "12m")}})
+    (out / "blocklist.txt").write_text("".join(f"{ip}\n" for ip in store.blocklist(65)), "utf-8")
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    settings = Settings()
+    store = Store(settings.db_path)
+    asyncio.run(poll(settings, store))
+    write_site(settings, store, Path(sys.argv[1]))
+    for feed in store.feeds():
+        print(f"{feed['label']}: {feed['status']}, {feed['items']:,} entries {feed['error']}".rstrip())
+
+
+if __name__ == "__main__":
+    main()
