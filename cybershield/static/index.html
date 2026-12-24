@@ -9,6 +9,7 @@
 <link rel="icon" href="static/icon.svg">
 <link rel="stylesheet" href="static/style.css">
 <script src="static/map.js" defer></script>
+<script src="static/globe.js" defer></script>
 <script src="static/arcade.js" defer></script>
 <script src="static/extras.js" defer></script>
 <script src="static/app.js" defer></script>
@@ -45,10 +46,14 @@
       </form>
     </div>
     <div class="map">
-      <canvas id="map" width="1200" height="519" role="img" aria-label="World map of listed malicious addresses. The Countries page has the same data as a table."></canvas>
-      <button id="motion" class="quiet" aria-pressed="false">Pause motion</button>
+      <canvas id="globe" width="1200" height="640" tabindex="0" role="application" aria-label="Globe of listed malicious addresses. Arrow keys turn it, plus and minus zoom. The Countries page has the same data as a table."></canvas>
+      <canvas id="map" hidden width="1200" height="519" role="img" aria-label="World map of listed malicious addresses. The Countries page has the same data as a table."></canvas>
+      <div class="map-tools">
+        <button id="zoom-out" class="quiet" type="button" aria-label="Zoom out">−</button><button id="zoom-in" class="quiet" type="button" aria-label="Zoom in">+</button>
+        <button id="motion" class="quiet" type="button" aria-pressed="false">Pause motion</button><button id="flat" class="quiet" type="button">Flat map</button>
+      </div>
     </div>
-    <p class="map-note">Each light is a listed address, placed at random inside the country where its network is registered. Attackers often use rented or hacked machines abroad, so this doesn't show where they live. Rings mark critical addresses.</p>
+    <p class="map-note">Every listed address is placed at random inside the country where its network is registered. The taller and brighter a spot, the more there are. Attackers often use rented or hacked machines abroad, so this doesn't show where they live. Rings mark critical addresses. The sparks are just for looks.</p>
 
     <div class="grid two" id="world">
       <article class="card">

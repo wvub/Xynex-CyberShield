@@ -1,6 +1,51 @@
 "use strict";
-/* The world map: one square per patch of land, lit by how many listed addresses fall on it.
-   We only know an address's country, so each one is dropped on a random patch of that country. */
+function random(seed) { // mulberry32: the same data always gives the same picture
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+async function loadGrid() {
+  const response = await fetch("static/world.json");
+  if (!response.ok) throw new Error(`Couldn't load the world map (HTTP ${response.status}). Reload to try again.`);
+  const { columns, codes, rows } = await response.json();
+  const cells = new Map(codes.map((code) => [code, []]));
+  rows.forEach((row, y) => {
+    for (let i = 0; i < row.length; i += 3) {
+      for (let x = row[i]; x < row[i] + row[i + 2]; x++) cells.get(codes[row[i + 1]]).push({ x, y, code: codes[row[i + 1]], n: 0 });
+    }
+  });
+  const at = new Map([...cells.values()].flat().map((c) => [c.y * columns + c.x, c]));
+  return { columns, rows: rows.length, cells, at, ...unproject(columns, rows.length) };
+}
+/* Undo the Equal Earth projection that tools/build_world.py draws the grid with. */
+function unproject(columns, rows) {
+  const TOP = 83.7, BOTTOM = -56, CENTRE = 11, [A, B, C, D] = [1.340264, -.081106, .000893, .003796], ROOT = Math.sqrt(3);
+  const slant = (degrees) => Math.asin(ROOT / 2 * Math.sin(degrees * Math.PI / 180));
+  const height = (t) => D * t ** 9 + C * t ** 7 + B * t ** 3 + A * t, slope = (t) => 9 * D * t ** 8 + 7 * C * t ** 6 + 3 * B * t ** 2 + A;
+  const top = height(slant(TOP)), step = (top - height(slant(BOTTOM))) / rows, width = 4 * Math.PI / (ROOT * A);
+  return {
+    cellSize: step, // on a globe with a radius of 1; every cell covers the same area
+    where(x, y) { // the centre of a cell, in radians
+      const target = top - (y + .5) * step;
+      let t = target / A;
+      for (let i = 0; i < 8; i++) t -= (height(t) - target) / slope(t);
+      const lon = ((x + .5) / columns - .5) * width * 3 * slope(t) / (2 * ROOT * Math.cos(t));
+      return { lon: lon + CENTRE * Math.PI / 180, lat: Math.asin(2 / ROOT * Math.sin(t)) };
+    },
+  };
+}
+/* We only know an address's country, so each one is dropped on a random patch of that country. */
+function scatter(map, counts) {
+  for (const [code, cells] of map.cells) {
+    for (const c of cells) c.n = 0;
+    const next = random(code.charCodeAt(0) * 256 + code.charCodeAt(1));
+    for (let i = 0; cells.length && i < (counts.get(code) ?? 0); i++) cells[Math.floor(next() * cells.length)].n++;
+  }
+}
+/* The world map: one square per patch of land, lit by how many listed addresses fall on it. */
 function createWorldMap(canvas, { onHover = () => {}, onPick = () => {}, camera = false } = {}) {
   const HEAT = [[100, "#fff3c4", 2.3], [30, "#ffc46b", 1.8], [10, "#ff8a47", 1.4], [3, "#ec4a33", 1.05], [0, "#b02c45", .9]];
   const PING_EVERY = 900, PING_LIFE = 2600;
@@ -8,27 +53,6 @@ function createWorldMap(canvas, { onHover = () => {}, onPick = () => {}, camera 
   let map = null, ordered = [], ready = false, counts = new Map(), worst = [], picture = null, hovered = null, selected = null;
   let paused = false, visible = false, frame = 0, pings = [], nextPing = 0, turn = 0;
 
-  function random(seed) { // mulberry32: the same data always gives the same picture
-    return () => {
-      seed = (seed + 0x6d2b79f5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-  async function load() {
-    const response = await fetch("static/world.json");
-    if (!response.ok) throw new Error(`Couldn't load the world map (HTTP ${response.status}). Reload to try again.`);
-    const { columns, codes, rows } = await response.json();
-    const cells = new Map(codes.map((code) => [code, []]));
-    rows.forEach((row, y) => {
-      for (let i = 0; i < row.length; i += 3) {
-        for (let x = row[i]; x < row[i] + row[i + 2]; x++) cells.get(codes[row[i + 1]]).push({ x, y, code: codes[row[i + 1]], n: 0 });
-      }
-    });
-    const at = new Map([...cells.values()].flat().map((c) => [c.y * columns + c.x, c]));
-    return { columns, rows: rows.length, cells, at };
-  }
   /* Canvas pixels per cell when the whole world is in view. */
   const pixels = (css) => Math.min(2400, Math.round(css * Math.min(devicePixelRatio || 1, 2)));
   const wholeWorld = () => camera ? Math.min(canvas.width / map.columns, canvas.height / map.rows) : canvas.width / map.columns;
@@ -194,17 +218,13 @@ function createWorldMap(canvas, { onHover = () => {}, onPick = () => {}, camera 
 
   return {
     async show(world) {
-      map ??= await load();
+      map ??= await loadGrid();
       if (camera && !ready) shot = target(null);
       const before = JSON.stringify([...counts]);
       counts = new Map(world.countries.filter((c) => c.total).map((c) => [c.code, c.total]));
       worst = world.worst;
       if (ready && before === JSON.stringify([...counts])) return;
-      for (const [code, cells] of map.cells) {
-        for (const c of cells) c.n = 0;
-        const next = random(code.charCodeAt(0) * 256 + code.charCodeAt(1));
-        for (let i = 0; cells.length && i < (counts.get(code) ?? 0); i++) cells[Math.floor(next() * cells.length)].n++;
-      }
+      scatter(map, counts);
       paint();
       wake();
     },

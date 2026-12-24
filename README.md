@@ -45,6 +45,8 @@ To open a server to the public, set `XYNEX_PUBLIC=1`. Anyone can then browse, se
 
 ## What it does
 
+- **Globe:** a red 3D Earth to spin and zoom, with a column for every place that has listed addresses. The more
+  there are, the taller it is. A button switches to the flat map, which older browsers get by default.
 - **World map:** every listed IP address, lit up in the country where its network is registered. Click a
   country for its numbers, or open **Countries** for the full table with fair per-million rates.
 - **Time machine:** a month-by-month race of the most attacked vendors since 2021, and a world replay that

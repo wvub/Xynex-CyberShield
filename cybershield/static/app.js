@@ -142,14 +142,42 @@ const FEW_ADDRESSES = 100000; // below this one listing swings the rate wildly, 
 const rate = (c) => c.addresses < FEW_ADDRESSES ? null : c.total / c.addresses * 1e6;
 const decimal = (n) => n === null ? "–" : n.toLocaleString("en", { maximumFractionDigits: n < 10 ? 1 : 0 });
 let world = null, chosen = null;
-const worldMap = createWorldMap($("map"), {
+const watching = {
   onHover(code, e) {
     if (!code || !world) { tip.hidden = true; return; }
     const c = world.countries.find((x) => x.code === code);
     showTip(countryName(code), !c?.total ? "No listed addresses" : plural(c.total, "listed address", "listed addresses"), e.clientX, e.clientY);
   },
-  onPick: (code) => { if (world) pickCountry(code); },
+  onPick: (code) => { if (world) visitCountry(code); },
+};
+/* The globe, or the flat map for those who prefer it or whose browser can't draw the globe */
+const flatMap = createWorldMap($("map"), watching);
+const globe = createGlobe($("globe"), { ...watching, onFail: () => { $("flat").hidden = true; showFlat(true); } });
+let isFlat = !globe || saved("cybershield-map") === "flat", aimedAt = null;
+const worldMap = () => isFlat ? flatMap : globe;
+function saved(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function showFlat(flat) {
+  isFlat = flat;
+  $("globe").hidden = $("zoom-in").hidden = $("zoom-out").hidden = flat;
+  $("map").hidden = !flat;
+  $("flat").textContent = flat ? "Globe" : "Flat map";
+  tip.hidden = true;
+  if (!world) return;
+  worldMap().select(chosen);
+  act(() => worldMap().show(world))();
+}
+$("flat").hidden = !globe;
+$("flat").addEventListener("click", () => {
+  showFlat(!isFlat);
+  try { localStorage.setItem("cybershield-map", isFlat ? "flat" : "globe"); } catch { /* storage is blocked: the choice lasts until reload */ }
 });
+$("zoom-in").addEventListener("click", () => globe.zoom(1.4));
+$("zoom-out").addEventListener("click", () => globe.zoom(1 / 1.4));
+function visitCountry(code) {
+  pickCountry(code);
+  aimedAt = code;
+  globe?.fly(code);
+}
 async function getWorld() {
   world = await api("world");
   $("located").textContent = `, ${day(world.located, { month: "long", year: "numeric" })}`;
@@ -167,19 +195,20 @@ async function loadWorld() {
   $("top-countries").replaceChildren(...listed.slice(0, 10).map((c) => {
     const fill = el("span", { className: "fill" });
     fill.style.width = `${c.total / most * 100}%`;
-    return el("button", { type: "button", onclick: () => pickCountry(c.code) }, el("span", {}, countryName(c.code)),
+    return el("button", { type: "button", onclick: () => visitCountry(c.code) }, el("span", {}, countryName(c.code)),
       el("span", { className: "track" }, fill), el("span", { className: "count" }, number(c.total)));
   }));
   if (!listed.length) $("top-countries").append(el("p", { className: "empty" }, "No addresses loaded yet."));
   pickCountry(chosen ?? listed[0]?.code);
-  await worldMap.show(world);
+  await worldMap().show(world);
+  if (globe && chosen !== aimedAt) { globe.fly(chosen, true); aimedAt = chosen; }
 }
 function pickCountry(code) {
   const c = world.countries.find((x) => x.code === code);
   $("country").hidden = !c;
   if (!c) return;
   chosen = code;
-  worldMap.select(code);
+  worldMap().select(code);
   const rank = world.countries.indexOf(c) + 1, all = world.countries.reduce((n, x) => n + x.total, world.unknown);
   const worst = world.worst.filter((w) => w.country === code), perMillion = rate(c);
   const levels = el("div", { className: "bars" });
@@ -203,7 +232,7 @@ function pickCountry(code) {
 $("motion").addEventListener("click", (e) => {
   const paused = e.target.getAttribute("aria-pressed") !== "true";
   e.target.setAttribute("aria-pressed", paused);
-  worldMap.pause(paused);
+  for (const map of [flatMap, globe]) map?.pause(paused);
 });
 $("check-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -456,5 +485,6 @@ function followSite() {
   setInterval(act(async () => { if (!document.hidden && await staticApi.refresh()) { label(); reloadSoon(); } }), 5 * 60000);
 }
 setInterval(() => { if (current() === "overview" && !document.hidden) act(() => Promise.all([loadEvents(), loadFeeds()]))(); }, 60000);
+showFlat(isFlat);
 setUpExtras();
 act(start)();
