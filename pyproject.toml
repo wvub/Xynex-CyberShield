@@ -20,7 +20,7 @@ cybershield-site = "cybershield.site:main"
 packages = ["cybershield"]
 
 [tool.setuptools.package-data]
-cybershield = ["static/*"]
+cybershield = ["static/*", "geo.xz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

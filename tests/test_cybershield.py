@@ -13,6 +13,7 @@ from cybershield.__main__ import is_loopback
 from cybershield.access import RateLimiter, Sessions
 from cybershield.app import create_app
 from cybershield.config import Settings
+from cybershield import geo
 from cybershield.engine import Broker, Engine
 from cybershield.extract import classify, extract, normalize_url
 from cybershield.feeds import FEEDS, FeedError, Indicator, parse_feodo, parse_ipsum, parse_kev, parse_urlhaus
@@ -329,7 +330,7 @@ def public(settings, store):
 def test_visitors_can_read_but_not_see_or_change_admin_data(public):
     open_routes = {"/", "/healthz", "/openapi.json", "/api/session", "/api/login", "/api/logout", "/api/summary",
                    "/api/indicators", "/api/vulns", "/api/blocklist.txt", "/api/scan", "/api/events",
-                   "/api/stream", "/api/feeds"}
+                   "/api/stream", "/api/feeds", "/api/world"}
     for path, methods in public.get("/openapi.json").json()["paths"].items():
         for method in methods:
             if path not in open_routes:  # a new route is private unless listed above
@@ -340,7 +341,7 @@ def test_visitors_can_read_but_not_see_or_change_admin_data(public):
     assert public.get("/api/indicators").json()["total"] == 1
     assert public.post("/api/scan", json={"text": "1.1.1.1"}).json()["hits"]
     assert "open_alerts" not in public.get("/api/summary").json()
-    everything = "".join(public.get(p).text for p in ("/api/summary", "/api/events", "/api/feeds"))
+    everything = "".join(public.get(p).text for p in ("/api/summary", "/api/events", "/api/feeds", "/api/world"))
     assert "secret asset" not in everything
 
 
@@ -413,6 +414,45 @@ def test_watchlist_setting_survives_a_wiped_database(tmp_path):
         assert {w["value"] for w in Store(config.db_path).watchlist()} == {"Fortinet", "10.0.0.0/8", "evil.test"}
 
 
+# ---- countries
+
+@pytest.mark.parametrize("host,country", [
+    ("8.8.8.8", "US"), ("1.1.1.1", "AU"), ("0.0.0.0", ""), ("127.0.0.1", ""), ("10.1.2.3", ""), ("255.255.255.255", ""),
+    ("2001:db8::1", ""), ("example.com", ""), ("", ""),
+    ("2.58.197.14", "DE"), ("2.58.197.15", "BE"), ("2.58.197.16", "DE")])  # one Belgian address inside a German range
+def test_country(host, country):
+    assert geo.country(host) == country
+
+
+def test_every_country_with_addresses_is_on_the_map():
+    drawn = json.loads((Path(geo.__file__).parent / "static/world.json").read_text())
+    assert geo.address_counts().keys() - set(drawn["codes"]) <= {"AQ"}
+    assert {code for row in drawn["rows"] for code in row[1::3]} == set(range(len(drawn["codes"])))
+    assert sum(geo.address_counts().values()) < 2 ** 32
+
+
+def test_world_counts_addresses_by_country(client, store):
+    store.ingest(FEEDS["ipsum"], [ip("8.8.8.8"), ip("8.8.4.4", 0.5), ip("1.1.1.1", 0.7), ip("10.0.0.1")], {})
+    store.ingest(FEEDS["urlhaus"], [url("http://8.8.8.8/x"), url("http://bad.test/x")], {})
+    world = client.get("/api/world").json()
+    us, au = world["countries"][:2]
+    assert (us["code"], us["total"], us["critical"], us["medium"]) == ("US", 2, 1, 1)
+    assert (au["code"], au["total"], au["high"]) == ("AU", 1, 1)
+    assert world["unknown"] == 1
+    assert len(world["countries"]) > 240  # the quiet ones too
+    assert {w["value"]: w["country"] for w in world["worst"]} == {"8.8.8.8": "US", "10.0.0.1": ""}
+    assert client.get("/api/indicators?country=US").json()["total"] == 3  # including the URL hosted there
+    assert client.get("/api/indicators?country=us").status_code == 422
+
+
+def test_databases_from_before_countries_are_upgraded(store, settings):
+    store.ingest(FEEDS["ipsum"], [ip("8.8.8.8")], {})
+    with store._connect() as db:
+        db.execute("ALTER TABLE indicators DROP COLUMN country")
+        db.execute("PRAGMA user_version=0")
+    assert Store(settings.db_path).indicators()["items"][0]["country"] == "US"
+
+
 # ---- static site
 
 def feed_server(request):
@@ -438,10 +478,12 @@ def test_static_site_contents(tmp_path):
     assert (out / "blocklist.txt").read_text() == "9.9.9.9\n"
     assert len(json.loads((out / "data/indicators.json").read_text())) == 4
     assert json.loads((out / "data/site.json").read_text())["summary"]["30d"]["vulns_total"] == 1
+    assert len(json.loads((out / "data/site.json").read_text())["world"]["countries"]) > 240
+    assert (out / "static/world.json").exists()
     page = (out / "index.html").read_text()
     assert page.index("static-api.js") < page.index("static/app.js")
     assert 'src="/' not in page and 'href="/' not in page  # the site lives under /<repo>/
-    everything = "".join(f.read_text() for f in out.rglob("*") if f.is_file())
+    everything = "".join(f.read_text("utf-8", "replace") for f in out.rglob("*") if f.is_file())
     assert "sekret" not in everything and "http://bad.test" not in everything
 
 

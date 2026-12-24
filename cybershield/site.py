@@ -56,10 +56,10 @@ def write_site(settings: Settings, store: Store, out: Path) -> None:
     dump("indicators.json", [
         [i["type"], i["value"].replace("http", "hxxp", 1) if i["type"] == "url" else i["value"],
          i["score"], i["severity"], i["first_seen"],
-         [[s["source"], s["threat"], s["detail"]] for s in i["sources"]]]
+         [[s["source"], s["threat"], s["detail"]] for s in i["sources"]], i["country"]]
         for i in store.indicators(limit=-1)["items"]])
     dump("site.json", {
-        "generated": now(), "feeds": feeds, "events": store.events(50),
+        "generated": now(), "feeds": feeds, "events": store.events(50), "world": store.world(),
         "summary": {period: store.summary(period) for period in ("30d", "90d", "12m")}})
     (out / "blocklist.txt").write_text("".join(f"{ip}\n" for ip in store.blocklist(65)), "utf-8")
 
