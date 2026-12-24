@@ -7,6 +7,7 @@ good data for any feed that is down.
 """
 import asyncio
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -28,7 +29,11 @@ async def poll(settings: Settings, store: Store, client: httpx.AsyncClient | Non
     async with client or httpx.AsyncClient(timeout=60, follow_redirects=True,
                                            headers={"User-Agent": "CyberShield/0.1"}) as http:
         engine = Engine(settings, store, http)
-        await asyncio.gather(*(engine.run(f) for f in FEEDS.values() if engine.enabled(f)))
+        feeds = [f for f in FEEDS.values() if engine.enabled(f)]
+        # The forecast goes last because which scores are worth keeping depends on the known flaws.
+        await asyncio.gather(*(engine.run(f) for f in feeds if f.kind != "scores"))
+        await asyncio.gather(*(engine.run(f) for f in feeds if f.kind == "scores"))
+        await engine.describe_predictions()
 
 
 def write_site(settings: Settings, store: Store, out: Path) -> None:
@@ -60,7 +65,9 @@ def write_site(settings: Settings, store: Store, out: Path) -> None:
         for i in store.indicators(limit=-1)["items"]])
     dump("site.json", {
         "generated": now(), "feeds": feeds, "events": store.events(50), "world": store.world(),
+        "predictions": store.predictions(),
         "summary": {period: store.summary(period) for period in ("30d", "90d", "12m")}})
+    dump("history.json", store.history())
     (out / "blocklist.txt").write_text("".join(f"{ip}\n" for ip in store.blocklist(65)), "utf-8")
 
 
@@ -69,6 +76,11 @@ def main() -> None:
         sys.exit(__doc__)
     settings = Settings()
     store = Store(settings.db_path)
+    if saved := os.environ.get("XYNEX_SAVED_HISTORY"):  # the last published history, in case our copy was lost
+        try:
+            print(f"Days restored from the published history: {store.import_history(json.loads(Path(saved).read_text('utf-8')))}")
+        except (OSError, ValueError) as exc:
+            print(f"No published history to restore: {exc}")
     asyncio.run(poll(settings, store))
     write_site(settings, store, Path(sys.argv[1]))
     for feed in store.feeds():

@@ -1,5 +1,6 @@
 """SQLite storage: ingest, scoring, watchlist matching and queries."""
 import ipaddress
+import json
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -40,11 +41,18 @@ CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY, ts TEXT NOT NULL, watch_id INTEGER NOT NULL REFERENCES watchlist ON DELETE CASCADE,
   severity TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, ref TEXT NOT NULL,
   acked INTEGER NOT NULL DEFAULT 0, UNIQUE (watch_id, ref));
+CREATE TABLE IF NOT EXISTS history (
+  day TEXT NOT NULL, country TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, country)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS scores (cve TEXT PRIMARY KEY, chance REAL NOT NULL, date TEXT NOT NULL) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS scores_chance ON scores (chance DESC);
+CREATE TABLE IF NOT EXISTS cve_info (cve TEXT PRIMARY KEY, info TEXT NOT NULL) WITHOUT ROWID;
 """
 
 SEVERITIES = ("critical", "high", "medium", "low")
 MAX_ITEM_EVENTS = 25  # per feed run, so one big update can't flood the activity stream
 KEEP_EVENTS = 5000
+KEEP_HISTORY_DAYS = 730
+MIN_CHANCE = 0.1  # lower scores are only kept for recent or known-exploited flaws
 BACKFILL_DAYS = 90  # how far back a new keyword watch looks for vulnerabilities
 
 
@@ -152,8 +160,11 @@ class Store:
             first = db.execute("SELECT last_success FROM feeds WHERE name=?", (feed.name,)).fetchone()[0] is None
             if feed.kind == "vulns":
                 total, new, vanished = self._put_vulns(db, items)
+            elif feed.kind == "scores":
+                total, new, vanished = self._put_scores(db, items)
             else:
                 total, new, vanished = self._put_indicators(db, feed.name, items)
+                self._record_day(db)
 
             events = []
             if first:
@@ -188,6 +199,30 @@ class Store:
         gone = known - rows.keys()
         db.executemany("DELETE FROM vulns WHERE cve=?", [(c,) for c in gone])
         return len(rows), [self._vuln_hit(r) for c, r in rows.items() if c not in known], len(gone)
+
+    @staticmethod
+    def _put_scores(db, items):
+        """Keep the scores we can show: known-exploited flaws, recent ones, and anything likely."""
+        known = {r[0] for r in db.execute("SELECT cve FROM vulns")}
+        recent = Store._recent_cves()
+        db.execute("DELETE FROM scores")
+        db.executemany("INSERT OR REPLACE INTO scores VALUES (?,?,?)", (
+            (s.cve, s.chance, s.date) for s in items
+            if s.chance >= MIN_CHANCE or s.cve >= recent or s.cve in known or not known))
+        return len(items), [], 0
+
+    @staticmethod
+    def _recent_cves() -> str:
+        """Every CVE from last year or this year sorts at or after this."""
+        return f"CVE-{today().year - 1}-"
+
+    @staticmethod
+    def _record_day(db) -> None:
+        """Today's totals per country, replaced on every check, for the time machine."""
+        day = today().isoformat()
+        db.execute("DELETE FROM history WHERE day=? OR day < ?",
+                   (day, (today() - timedelta(days=KEEP_HISTORY_DAYS)).isoformat()))
+        db.execute("INSERT INTO history SELECT ?, country, COUNT(*) FROM indicators WHERE type='ip' GROUP BY country", (day,))
 
     def _put_indicators(self, db, source: str, items: list[Indicator]):
         db.execute("CREATE TEMP TABLE incoming (type, value, host, confidence, threat, detail,"
@@ -265,6 +300,8 @@ class Store:
         with self._connect(write=True) as db:
             db.execute("UPDATE feeds SET status='ok', error='', last_run=?, last_success=? WHERE name=?",
                        (now(), now(), name))
+            if FEEDS[name].kind == "indicators":
+                self._record_day(db)
 
     def feed_failed(self, name: str, error: str) -> list[dict]:
         """Record a failure; existing data is kept. Logs an event only when a feed first breaks."""
@@ -330,10 +367,11 @@ class Store:
         """Malicious IP addresses by country, for every country, plus the most dangerous ones."""
         countries = {code: {"code": code, "total": 0, **dict.fromkeys(SEVERITIES, 0), "addresses": size}
                      for code, size in geo.address_counts().items()}
-        unknown = 0
+        unknown = critical = 0
         with self._connect() as db:
             for code, severity, count in db.execute(
                     "SELECT country, severity, COUNT(*) FROM indicators WHERE type='ip' GROUP BY 1, 2"):
+                critical += count if severity == "critical" else 0
                 if code in countries:
                     countries[code][severity] = count
                     countries[code]["total"] += count
@@ -343,7 +381,7 @@ class Store:
                 "SELECT value, country, score FROM indicators WHERE type='ip' AND severity='critical'"
                 " ORDER BY score DESC, first_seen DESC, id DESC LIMIT 200")]
         return {"countries": sorted(countries.values(), key=lambda c: (-c["total"], c["code"])),
-                "unknown": unknown, "worst": worst, "located": geo.data_date()}
+                "unknown": unknown, "critical": critical, "worst": worst, "located": geo.data_date()}
 
     def indicators(self, q="", type_="", severity="", source="", country="", limit=50, offset=0) -> dict:
         where, args = ["1"], []
@@ -370,7 +408,55 @@ class Store:
                               (*args, limit, offset)).fetchall()
             return {"total": total, "items": self._with_sources(db, rows)}
 
-    def vulns(self, q="", ransomware=False, limit=50, offset=0) -> dict:
+    def history(self) -> dict:
+        """Addresses per country for each recorded day, and exploited flaws added per month and vendor."""
+        with self._connect() as db:
+            days = [r[0] for r in db.execute("SELECT DISTINCT day FROM history ORDER BY day")]
+            at = {day: i for i, day in enumerate(days)}
+            countries: dict[str, list[int]] = {}
+            for day, country, count in db.execute("SELECT day, country, count FROM history"):
+                countries.setdefault(country, [0] * len(days))[at[day]] = count
+            flaws = [list(r) for r in db.execute(
+                "SELECT substr(date_added, 1, 7), vendor, COUNT(*) FROM vulns GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2")]
+        return {"days": days, "countries": countries, "flaws": flaws}
+
+    def import_history(self, saved: dict) -> int:
+        """Fill in days we have no record of. Returns how many were added. Raises ValueError if malformed."""
+        try:
+            days, countries = saved["days"], saved["countries"]
+            rows = [(date.fromisoformat(day).isoformat(), country, int(counts[i]))
+                    for country, counts in countries.items() for i, day in enumerate(days)]
+            if any(not re.fullmatch("([A-Z]{2})?", c) or n < 0 or day > today().isoformat() for day, c, n in rows):
+                raise ValueError("bad value")
+        except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
+            raise ValueError(f"Unusable history: {exc!r}") from None
+        with self._connect(write=True) as db:
+            have = {r[0] for r in db.execute("SELECT DISTINCT day FROM history")}
+            db.executemany("INSERT INTO history VALUES (?,?,?)", [r for r in rows if r[0] not in have and r[2]])
+        return len(set(days) - have)
+
+    def predictions(self, limit: int = 30) -> dict:
+        """Recent flaws most likely to be attacked soon that CISA has not confirmed yet."""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT s.cve, s.chance, s.date, i.info FROM scores s LEFT JOIN cve_info i USING (cve)"
+                " WHERE s.cve >= ? AND s.cve NOT IN (SELECT cve FROM vulns)"
+                " AND COALESCE(json_extract(i.info, '$.rejected'), 0) = 0"
+                " ORDER BY s.chance DESC, s.cve DESC LIMIT ?", (self._recent_cves(), limit)).fetchall()
+        blank = {"title": "", "vendor": "", "product": "", "published": ""}
+        return {"date": rows[0]["date"] if rows else "",
+                "items": [{"cve": r["cve"], "chance": r["chance"], **blank, **json.loads(r["info"] or "{}")} for r in rows]}
+
+    def undescribed(self) -> list[str]:
+        with self._connect() as db:
+            known = {r[0] for r in db.execute("SELECT cve FROM cve_info")}
+        return [p["cve"] for p in self.predictions(40)["items"] if p["cve"] not in known]
+
+    def describe(self, cve: str, info: dict) -> None:
+        with self._connect(write=True) as db:
+            db.execute("INSERT OR REPLACE INTO cve_info VALUES (?,?)", (cve, json.dumps(info)))
+
+    def vulns(self, q="", ransomware=False, sort="new", limit=50, offset=0) -> dict:
         where, args = ["1"], []
         if q:
             where.append("(cve || ' ' || vendor || ' ' || product || ' ' || name) LIKE ? ESCAPE '\\'")
@@ -380,7 +466,9 @@ class Store:
         clause = " AND ".join(where)
         with self._connect() as db:
             total = db.execute(f"SELECT COUNT(*) FROM vulns WHERE {clause}", args).fetchone()[0]
-            rows = db.execute(f"SELECT * FROM vulns WHERE {clause} ORDER BY date_added DESC, cve DESC"
+            order = "s.chance DESC, " if sort == "chance" else ""
+            rows = db.execute("SELECT v.*, s.chance FROM (SELECT * FROM vulns"
+                              f" WHERE {clause}) v LEFT JOIN scores s USING (cve) ORDER BY {order}date_added DESC, cve DESC"
                               " LIMIT ? OFFSET ?", (*args, limit, offset))
             return {"total": total, "items": [dict(r) for r in rows]}
 

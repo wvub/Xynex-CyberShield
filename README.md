@@ -47,6 +47,11 @@ To open a server to the public, set `XYNEX_PUBLIC=1`. Anyone can then browse, se
 
 - **World map:** every listed IP address, lit up in the country where its network is registered. Click a
   country for its numbers, or open **Countries** for the full table with fair per-million rates.
+- **Time machine:** a month-by-month race of the most attacked vendors since 2021, and a world replay that
+  gains one day every day (the lists don't publish their past). The website keeps up to two years.
+- **Predictions:** new flaws most likely to be attacked in the next 30 days, before CISA confirms them.
+- **War room:** a full-screen tour of the world for a TV or wall monitor, with optional sound.
+- **Threat arcade:** a space shooter where every invader is a real flaw. High scores stay in your browser.
 - **Overview:** open alerts, live activity, vulnerability trends and feed health.
 - **Vulnerabilities:** every flaw CISA confirms is being exploited, with ransomware use and due dates.
 - **Indicators:** searchable malicious IPs and URLs, plus a plain-text IP blocklist for firewalls.
@@ -62,6 +67,9 @@ To open a server to the public, set `XYNEX_PUBLIC=1`. Anyone can then browse, se
 | [abuse.ch URLhaus](https://urlhaus.abuse.ch/) | Malware URLs (needs a free [Auth-Key](https://auth.abuse.ch/)) | 10 minutes |
 | [abuse.ch Feodo Tracker](https://feodotracker.abuse.ch/) | Botnet control servers | 15 minutes |
 | [IPsum](https://github.com/stamparm/ipsum) | IPs on several blacklists | 6 hours |
+| [FIRST EPSS](https://www.first.org/epss/) | Chance of attack for each flaw | 6 hours |
+
+Names for predicted flaws come from the official [CVE list](https://github.com/CVEProject/cvelistV5).
 
 The website checks every feed about once an hour. Data is only as fresh as the feed itself.
 If a feed fails, its last good data is kept, the dashboard shows the error, and it is retried with
@@ -114,7 +122,7 @@ single process per database: the poller lives inside the web server.
 
 ## Server API
 
-`GET /api/summary`, `/api/world`, `/api/vulns`, `/api/indicators`, `/api/alerts`, `/api/events`, `/api/feeds`,
+`GET /api/summary`, `/api/world`, `/api/predictions`, `/api/history`, `/api/vulns`, `/api/indicators`, `/api/alerts`, `/api/events`, `/api/feeds`,
 `/api/watchlist`, `/api/blocklist.txt?min_score=65`, `/api/stream` (server-sent events)
 · `POST /api/scan`, `/api/watchlist`, `/api/alerts/{id}/ack`, `/api/feeds/{name}/refresh`
 · `DELETE /api/watchlist/{id}`. The schema is at `/openapi.json`.

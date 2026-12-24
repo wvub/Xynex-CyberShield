@@ -176,14 +176,18 @@ const staticApi = (() => {
     "GET feeds": () => site.feeds,
     "GET events": () => site.events,
     "GET world": () => site.world,
+    "GET predictions": () => site.predictions,
+    "GET history": () => once("history", (history) => history),
     "GET summary": async ({ query }) => {
       const open = await openAlerts();
       return { ...site.summary[query.period], open_alerts: open.length, critical_alerts: open.filter((a) => a.severity === "critical").length };
     },
     "GET vulns": async ({ query }) => {
       const q = query.q.trim().toLowerCase();
-      return page((await getVulns()).rows.filter((v) => (!query.ransomware || v.ransomware)
-        && `${v.cve} ${v.vendor} ${v.product} ${v.name}`.toLowerCase().includes(q)), query);
+      const rows = (await getVulns()).rows.filter((v) => (!query.ransomware || v.ransomware)
+        && `${v.cve} ${v.vendor} ${v.product} ${v.name}`.toLowerCase().includes(q));
+      if (query.sort === "chance") rows.sort((a, b) => (b.chance ?? -1) - (a.chance ?? -1));
+      return page(rows, query);
     },
     "GET indicators": async ({ query }) => {
       const q = refang(query.q.trim()).toLowerCase();
