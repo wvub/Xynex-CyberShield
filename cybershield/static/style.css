@@ -124,6 +124,7 @@ svg g:hover .bar, svg g:focus-within .bar { opacity: .75; }
 .joined button { min-height: 48px; padding: 0 22px; }
 .map { position: relative; background: var(--sea); }
 .map canvas { display: block; width: 100%; height: auto; aspect-ratio: 400 / 173; touch-action: manipulation; }
+.map:has(#globe:not([hidden])) { background: none; }
 .map #globe { aspect-ratio: auto; height: clamp(420px, 74vh, 760px); touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .map-tools { position: absolute; right: 8px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
 .map button { background: var(--sea); } #zoom-in, #zoom-out { min-width: 44px; font-size: 20px; line-height: 1; }
