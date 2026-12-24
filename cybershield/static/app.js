@@ -66,15 +66,16 @@ const time = (iso) => el("time", { dateTime: iso, title: new Date(iso).toLocaleS
 const badge = (level, label = capital(level)) => el("span", { className: `badge ${level}` }, el("i"), label);
 
 /* Charts */
+const tip = $("tooltip");
+function showTip(value, label, x, y) {
+  tip.replaceChildren(el("strong", {}, value), label);
+  tip.hidden = false;
+  const box = tip.getBoundingClientRect();
+  tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - box.width - 8)) + "px";
+  tip.style.top = Math.max(8, y - box.height - 10) + "px";
+}
 function tooltip(node, value, label) {
-  const tip = $("tooltip");
-  const show = (x, y) => {
-    tip.replaceChildren(el("strong", {}, value), label);
-    tip.hidden = false;
-    const box = tip.getBoundingClientRect();
-    tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - box.width - 8)) + "px";
-    tip.style.top = Math.max(8, y - box.height - 10) + "px";
-  };
+  const show = (x, y) => showTip(value, label, x, y);
   node.addEventListener("pointermove", (e) => show(e.clientX, e.clientY));
   node.addEventListener("pointerleave", () => { tip.hidden = true; });
   node.addEventListener("focus", () => { const r = node.getBoundingClientRect(); show(r.left, r.top + 20); });
@@ -133,6 +134,103 @@ function table(heads, rows) {
     el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map(cell)))));
 }
 const detail = (text) => el("div", { className: "detail" }, text);
+
+/* World */
+const regions = new Intl.DisplayNames(["en"], { type: "region" });
+const countryName = (code) => code ? regions.of(code) : "Unknown";
+const FEW_ADDRESSES = 100000; // below this one listing swings the rate wildly, so none is shown
+const rate = (c) => c.addresses < FEW_ADDRESSES ? null : c.total / c.addresses * 1e6;
+const decimal = (n) => n === null ? "–" : n.toLocaleString("en", { maximumFractionDigits: n < 10 ? 1 : 0 });
+let world = null, chosen = null;
+const worldMap = createWorldMap($("map"), {
+  onHover(code, e) {
+    if (!code || !world) { tip.hidden = true; return; }
+    const c = world.countries.find((x) => x.code === code);
+    showTip(countryName(code), !c?.total ? "No listed addresses" : plural(c.total, "listed address", "listed addresses"), e.clientX, e.clientY);
+  },
+  onPick: (code) => { if (world) pickCountry(code); },
+});
+async function getWorld() {
+  world = await api("world");
+  $("located").textContent = `, ${day(world.located, { month: "long", year: "numeric" })}`;
+  const filter = $("country-filter"), kept = filter.value;
+  filter.replaceChildren(filter.options[0], ...world.countries.filter((c) => c.total)
+    .map((c) => el("option", { value: c.code }, countryName(c.code))).sort((a, b) => a.textContent.localeCompare(b.textContent)));
+  filter.value = kept;
+  if (filter.selectedIndex < 0) filter.value = "";
+}
+async function loadWorld() {
+  await getWorld();
+  const listed = world.countries.filter((c) => c.total), all = listed.reduce((n, c) => n + c.total, world.unknown);
+  $("headline").textContent = all ? `${number(all)} hostile addresses across ${plural(listed.length, "country", "countries")}` : "Malicious addresses around the world";
+  const most = Math.max(1, ...listed.map((c) => c.total));
+  $("top-countries").replaceChildren(...listed.slice(0, 10).map((c) => {
+    const fill = el("span", { className: "fill" });
+    fill.style.width = `${c.total / most * 100}%`;
+    return el("button", { type: "button", onclick: () => pickCountry(c.code) }, el("span", {}, countryName(c.code)),
+      el("span", { className: "track" }, fill), el("span", { className: "count" }, number(c.total)));
+  }));
+  if (!listed.length) $("top-countries").append(el("p", { className: "empty" }, "No addresses loaded yet."));
+  pickCountry(chosen ?? listed[0]?.code);
+  await worldMap.show(world);
+}
+function pickCountry(code) {
+  const c = world.countries.find((x) => x.code === code);
+  $("country").hidden = !c;
+  if (!c) return;
+  chosen = code;
+  worldMap.select(code);
+  const rank = world.countries.indexOf(c) + 1, all = world.countries.reduce((n, x) => n + x.total, world.unknown);
+  const worst = world.worst.filter((w) => w.country === code), perMillion = rate(c);
+  const levels = el("div", { className: "bars" });
+  bars(levels, ["critical", "high", "medium", "low"].filter((level) => c[level]).map((level) => ({ level, count: c[level] })), "Nothing listed here right now.");
+  $("country").replaceChildren(
+    el("div", { className: "card-head" }, el("h2", { className: "big" }, countryName(code)), c.total ? el("span", { className: "note" }, `Number ${number(rank)} in the world`) : null),
+    el("p", { className: "lede" }, c.total ? `${plural(c.total, "listed address", "listed addresses")}, ${decimal(c.total / all * 100)}% of the total` : "None of its addresses are on a threat list.",
+      c.total && perMillion !== null ? `. That is ${decimal(perMillion)} of every million addresses it has.` : ""),
+    ...(c.total ? [levels] : []),
+    ...(worst.length ? [el("h3", {}, "Most dangerous here"), el("ul", { className: "worst" }, ...worst.slice(0, 4).map((w) =>
+      el("li", {}, el("span", { className: "mono" }, w.value), el("span", {}, `Score ${w.score}`))))] : []),
+    ...(c.total ? [el("button", { type: "button", onclick: () => {
+      const form = $("indicators-form");
+      form.reset();
+      form.elements.type.value = "ip";
+      form.elements.country.value = code;
+      loadIndicators.restart();
+      location.hash = "indicators";
+    } }, c.total === 1 ? "See the address" : `See all ${number(c.total)} addresses`)] : []));
+}
+$("motion").addEventListener("click", (e) => {
+  const paused = e.target.getAttribute("aria-pressed") !== "true";
+  e.target.setAttribute("aria-pressed", paused);
+  worldMap.pause(paused);
+});
+$("check-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  $("scan-text").value = $("check").value;
+  location.hash = "scan";
+  $("scan-form").requestSubmit();
+});
+async function loadCountries() {
+  await getWorld();
+  drawCountries();
+}
+function drawCountries() {
+  const { q, sort } = Object.fromEntries(new FormData($("countries-form")));
+  const all = world.countries.reduce((n, c) => n + c.total, world.unknown);
+  const rows = world.countries.map((c, i) => ({ ...c, rank: c.total ? i + 1 : null, name: countryName(c.code), rate: rate(c) }))
+    .filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase()) || c.code.toLowerCase() === q.trim().toLowerCase());
+  rows.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : (b[sort] ?? -1) - (a[sort] ?? -1) || b.total - a.total || a.name.localeCompare(b.name));
+  $("countries-table").replaceChildren(rows.length ? table(["Rank", "Country", "Listed", "Critical", "High", "Medium", "Share", "Per million"], rows.map((c) => [
+    ["num", c.rank ? number(c.rank) : "–"],
+    ["nowrap", el("button", { type: "button", className: "link", onclick: () => { chosen = c.code; location.hash = "overview"; scrollTo(0, 0); } }, c.name)],
+    ["num", number(c.total)], ["num", number(c.critical)], ["num", number(c.high)], ["num", number(c.medium)],
+    ["num", c.total ? c.total / all < .001 ? "<0.1%" : `${decimal(c.total / all * 100)}%` : "0%"], ["num", decimal(c.rate)],
+  ])) : el("p", { className: "empty" }, "No country matches."));
+  $("countries-note").textContent = `${world.unknown ? `${plural(world.unknown, "listed address", "listed addresses")} couldn't be matched to a country. ` : ""}Places with fewer than ${number(FEW_ADDRESSES)} addresses show no rate, because a single listing would distort it.`;
+}
+$("countries-form").addEventListener("input", () => { if (world) drawCountries(); });
+$("countries-form").addEventListener("submit", (e) => e.preventDefault());
 
 /* Overview */
 let period = "90d";
@@ -195,7 +293,7 @@ async function loadFeeds() {
       await loadFeeds();
     }) }, "Check now"))));
 }
-const loadOverview = () => Promise.all([loadSummary(), loadAlerts(), loadEvents(), loadFeeds()]);
+const loadOverview = () => Promise.all([loadWorld(), loadSummary(), loadAlerts(), loadEvents(), loadFeeds()]);
 
 /* Searchable, paged lists */
 function pagedList(name, heads, row, empty) {
@@ -214,6 +312,7 @@ function pagedList(name, heads, row, empty) {
   let timer;
   form.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(act(async () => { offset = 0; await load(); }), 200); });
   form.addEventListener("submit", (e) => e.preventDefault());
+  load.restart = () => { offset = 0; };
   return load;
 }
 const loadVulns = pagedList("vulns", ["Vulnerability", "Severity", "Product", "Added", "Due"], (v) => [
@@ -223,8 +322,8 @@ const loadVulns = pagedList("vulns", ["Vulnerability", "Severity", "Product", "A
   ["", v.vendor, detail(v.product)],
   ["num nowrap", day(v.date_added)], ["num nowrap", day(v.due_date)],
 ], "No vulnerabilities match.");
-const loadIndicators = pagedList("indicators", ["Indicator", "Severity", "Score", "Seen in", "First seen here"], (i) => [
-  ["wide mono", shown(i.value)], ["nowrap", badge(i.severity)], ["num", String(i.score)],
+const loadIndicators = pagedList("indicators", ["Indicator", "Country", "Severity", "Score", "Seen in", "First seen here"], (i) => [
+  ["wide mono", shown(i.value)], ["", countryName(i.country)], ["nowrap", badge(i.severity)], ["num", String(i.score)],
   ["", ...i.sources.map((s) => el("div", {}, s.threat, detail(`${s.source}: ${s.detail}`)))],
   ["nowrap", time(i.first_seen)],
 ], "No indicators match.");
@@ -285,7 +384,8 @@ $("watch-form").addEventListener("submit", act(async (e) => {
 }));
 
 /* Navigation */
-const views = { overview: loadOverview, vulns: loadVulns, indicators: loadIndicators, scan: async () => {}, watchlist: loadWatchlist, login: async () => $("login-form").elements.password.focus() };
+const views = { overview: loadOverview, countries: loadCountries, vulns: loadVulns,
+  indicators: () => Promise.all([world ? null : getWorld(), loadIndicators()]), scan: async () => {}, watchlist: loadWatchlist, login: async () => $("login-form").elements.password.focus() };
 function current() {
   const view = location.hash.slice(1);
   const allowed = view === "login" ? session.public && !session.admin : view === "watchlist" ? session.admin : true;

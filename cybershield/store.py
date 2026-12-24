@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from . import geo
 from .extract import classify, extract
 from .feeds import FEEDS, Feed, Indicator, Vulnerability
 
@@ -13,7 +14,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS indicators (
   id INTEGER PRIMARY KEY, type TEXT NOT NULL, value TEXT NOT NULL, host TEXT NOT NULL,
   score INTEGER NOT NULL DEFAULT 0, severity TEXT NOT NULL DEFAULT 'low',
-  first_seen TEXT NOT NULL, UNIQUE (type, value));
+  first_seen TEXT NOT NULL, country TEXT, UNIQUE (type, value));
 CREATE INDEX IF NOT EXISTS indicators_score ON indicators (score DESC, first_seen DESC, id DESC);
 CREATE INDEX IF NOT EXISTS indicators_host ON indicators (host) WHERE host != '';
 CREATE TABLE IF NOT EXISTS sightings (
@@ -110,6 +111,16 @@ class Store:
         with self._connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            if "country" not in {c["name"] for c in db.execute("PRAGMA table_info(indicators)")}:
+                db.execute("ALTER TABLE indicators ADD COLUMN country TEXT")
+            # Look every address up again when the country data has been updated.
+            version = int(geo.data_date().replace("-", ""))
+            if db.execute("PRAGMA user_version").fetchone()[0] != version:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("UPDATE indicators SET country=NULL")
+                self._locate(db)
+                db.execute(f"PRAGMA user_version={version}")
+                db.execute("COMMIT")
             db.executemany("INSERT OR IGNORE INTO feeds (name) VALUES (?)", [(n,) for n in FEEDS])
 
     @contextmanager
@@ -126,6 +137,12 @@ class Store:
                 db.execute("COMMIT")
         finally:
             db.close()  # rolls back if we never committed
+
+    @staticmethod
+    def _locate(db) -> None:
+        db.create_function("country_of", 1, geo.country, deterministic=True)
+        db.execute("UPDATE indicators SET country=country_of(CASE type WHEN 'ip' THEN value ELSE host END)"
+                   " WHERE country IS NULL")
 
     # ---- ingest ----------------------------------------------------------------
 
@@ -182,6 +199,7 @@ class Store:
         last_id = db.execute("SELECT COALESCE(MAX(id), 0) FROM indicators").fetchone()[0]
         db.execute("INSERT OR IGNORE INTO indicators (type, value, host, first_seen)"
                    " SELECT type, value, host, ? FROM incoming", (now(),))
+        self._locate(db)
         db.execute("INSERT OR REPLACE INTO sightings SELECT i.id, ?, n.confidence, n.threat, n.detail"
                    " FROM incoming n JOIN indicators i USING (type, value)", (source,))
         db.execute("DELETE FROM sightings WHERE source=? AND indicator_id NOT IN"
@@ -308,7 +326,26 @@ class Store:
                 " ORDER BY confidence DESC", (item["id"],))]
         return out
 
-    def indicators(self, q="", type_="", severity="", source="", limit=50, offset=0) -> dict:
+    def world(self) -> dict:
+        """Malicious IP addresses by country, for every country, plus the most dangerous ones."""
+        countries = {code: {"code": code, "total": 0, **dict.fromkeys(SEVERITIES, 0), "addresses": size}
+                     for code, size in geo.address_counts().items()}
+        unknown = 0
+        with self._connect() as db:
+            for code, severity, count in db.execute(
+                    "SELECT country, severity, COUNT(*) FROM indicators WHERE type='ip' GROUP BY 1, 2"):
+                if code in countries:
+                    countries[code][severity] = count
+                    countries[code]["total"] += count
+                else:
+                    unknown += count
+            worst = [dict(r) for r in db.execute(
+                "SELECT value, country, score FROM indicators WHERE type='ip' AND severity='critical'"
+                " ORDER BY score DESC, first_seen DESC, id DESC LIMIT 200")]
+        return {"countries": sorted(countries.values(), key=lambda c: (-c["total"], c["code"])),
+                "unknown": unknown, "worst": worst, "located": geo.data_date()}
+
+    def indicators(self, q="", type_="", severity="", source="", country="", limit=50, offset=0) -> dict:
         where, args = ["1"], []
         if q:
             where.append("value LIKE ? ESCAPE '\\'")
@@ -322,6 +359,9 @@ class Store:
         if source:
             where.append("id IN (SELECT indicator_id FROM sightings WHERE source=?)")
             args.append(source)
+        if country:
+            where.append("country=?")
+            args.append(country)
         clause = " AND ".join(where)
         with self._connect() as db:
             total = db.execute(f"SELECT COUNT(*) FROM indicators WHERE {clause}", args).fetchone()[0]

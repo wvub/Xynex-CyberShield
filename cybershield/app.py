@@ -207,8 +207,13 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 
     @app.get("/api/indicators")
     def indicators(q: str = "", type: Literal["", "ip", "url"] = "", severity: Severity = "",
-                   source: str = "", limit: Limit = 50, offset: Offset = 0):
-        return store.indicators(refang(q.strip()), type, severity, source, limit, offset)
+                   source: str = "", country: Annotated[str, Query(pattern="^([A-Z]{2})?$")] = "",
+                   limit: Limit = 50, offset: Offset = 0):
+        return store.indicators(refang(q.strip()), type, severity, source, country, limit, offset)
+
+    @app.get("/api/world")
+    def world():
+        return store.world()
 
     @app.get("/api/vulns")
     def vulns(q: str = "", ransomware: bool = False, limit: Limit = 50, offset: Offset = 0):

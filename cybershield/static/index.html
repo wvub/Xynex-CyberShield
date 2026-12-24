@@ -3,10 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Live view of exploited vulnerabilities and malicious IPs and URLs from public threat feeds.">
+<meta name="theme-color" content="#17050c">
+<meta name="description" content="World map of malicious internet addresses, with a live view of exploited vulnerabilities and malicious IPs and URLs from public threat feeds.">
 <title>Xynex CyberShield</title>
 <link rel="icon" href="static/icon.svg">
 <link rel="stylesheet" href="static/style.css">
+<script src="static/map.js" defer></script>
 <script src="static/app.js" defer></script>
 </head>
 <body>
@@ -14,6 +16,7 @@
   <a class="brand" href="#overview"><img src="static/icon.svg" alt="" width="26" height="26">Xynex CyberShield</a>
   <nav aria-label="Main">
     <a href="#overview">Overview</a>
+    <a href="#countries">Countries</a>
     <a href="#vulns">Vulnerabilities</a>
     <a href="#indicators">Indicators</a>
     <a href="#scan">Scan</a>
@@ -28,7 +31,27 @@
   <p id="error" class="banner" role="alert" hidden></p>
 
   <section id="view-overview" hidden>
-    <h1 class="sr">Overview</h1>
+    <div class="hero">
+      <h1 id="headline">Malicious addresses around the world</h1>
+      <form id="check-form" role="search">
+        <label for="check">Is it on a threat list?</label>
+        <div class="joined"><input id="check" required maxlength="2000" autocomplete="off" spellcheck="false" placeholder="IP, website or CVE"><button class="primary">Check</button></div>
+      </form>
+    </div>
+    <div class="map">
+      <canvas id="map" width="1200" height="519" role="img" aria-label="World map of listed malicious addresses. The Countries page has the same data as a table."></canvas>
+      <button id="motion" class="quiet" aria-pressed="false">Pause motion</button>
+    </div>
+    <p class="map-note">Each light is a listed address, placed at random inside the country where its network is registered. Attackers often use rented or hacked machines abroad, so this doesn't show where they live. Rings mark critical addresses.</p>
+
+    <div class="grid two" id="world">
+      <article class="card">
+        <div class="card-head"><h2>Most listed countries</h2><a href="#countries">See every country</a></div>
+        <div id="top-countries" class="ranking"></div>
+      </article>
+      <article class="card" id="country" aria-live="polite"></article>
+    </div>
+
     <div class="tiles" id="tiles"></div>
 
     <div class="grid two">
@@ -73,6 +96,17 @@
     </div>
   </section>
 
+  <section id="view-countries" hidden>
+    <h1>Every country and territory</h1>
+    <p class="lede">Malicious IP addresses by the country where their network is registered. The rate compares countries fairly: it is the number listed out of every million addresses the country has.</p>
+    <form class="filters" id="countries-form">
+      <input type="search" name="q" placeholder="Find a country" aria-label="Find a country">
+      <select name="sort" aria-label="Sort by"><option value="total">Most listed</option><option value="critical">Most critical</option><option value="rate">Highest rate</option><option value="name">Name</option></select>
+    </form>
+    <div id="countries-table" class="card scroll"></div>
+    <p class="map-note" id="countries-note"></p>
+  </section>
+
   <section id="view-vulns" hidden>
     <h1>Exploited vulnerabilities</h1>
     <p class="lede">Flaws CISA has confirmed are being used in real attacks. Due dates are the deadlines set for US federal agencies.</p>
@@ -91,6 +125,7 @@
       <input type="search" name="q" placeholder="IP, host or URL" aria-label="Search indicators">
       <select name="type" aria-label="Type"><option value="">All types</option><option value="ip">IP addresses</option><option value="url">URLs</option></select>
       <select name="severity" aria-label="Severity"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+      <select name="country" id="country-filter" aria-label="Country"><option value="">All countries</option></select>
       <a class="button" id="blocklist" href="api/blocklist.txt?min_score=65" download="blocklist.txt">Download IP blocklist (high and above)</a>
     </form>
     <div id="indicators-table" class="card scroll"></div>
@@ -132,6 +167,9 @@
     </form>
   </section>
 </main>
+<footer>
+  Country data from the <a href="https://www.nro.net/" rel="noreferrer">NRO</a> (<a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a>) through <a href="https://github.com/sapics/ip-location-db" rel="noreferrer">ip-location-db</a><span id="located"></span>. Map shapes from <a href="https://www.naturalearthdata.com/" rel="noreferrer">Natural Earth</a>.
+</footer>
 <div id="tooltip" hidden></div>
 </body>
 </html>

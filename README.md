@@ -45,6 +45,8 @@ To open a server to the public, set `XYNEX_PUBLIC=1`. Anyone can then browse, se
 
 ## What it does
 
+- **World map:** every listed IP address, lit up in the country where its network is registered. Click a
+  country for its numbers, or open **Countries** for the full table with fair per-million rates.
 - **Overview:** open alerts, live activity, vulnerability trends and feed health.
 - **Vulnerabilities:** every flaw CISA confirms is being exploited, with ransomware use and due dates.
 - **Indicators:** searchable malicious IPs and URLs, plus a plain-text IP blocklist for firewalls.
@@ -64,6 +66,21 @@ To open a server to the public, set `XYNEX_PUBLIC=1`. Anyone can then browse, se
 The website checks every feed about once an hour. Data is only as fresh as the feed itself.
 If a feed fails, its last good data is kept, the dashboard shows the error, and it is retried with
 backoff. Check each provider's terms before commercial use.
+
+## Countries
+
+The country is where an address's network is registered. It is not where the attacker is: attacks often
+come through rented or hacked machines. The map scatters addresses at random inside each country,
+because their exact place is unknown. IPv6 addresses and website names have no country.
+
+The lookup and the map ship with the code, so no address is ever sent to a location service. To
+refresh them, run `python tools/build_world.py` and commit the result.
+
+- Country data: [NRO](https://www.nro.net/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/),
+  through [ip-location-db](https://github.com/sapics/ip-location-db). Converted to a compact format.
+- Map shapes: [Natural Earth](https://www.naturalearthdata.com/), through
+  [world-atlas](https://github.com/topojson/world-atlas).
+- Typeface: [Familjen Grotesk](https://github.com/Familjen/Familjen-Grotesk), SIL Open Font License.
 
 ## Scoring
 
@@ -97,7 +114,7 @@ single process per database: the poller lives inside the web server.
 
 ## Server API
 
-`GET /api/summary`, `/api/vulns`, `/api/indicators`, `/api/alerts`, `/api/events`, `/api/feeds`,
+`GET /api/summary`, `/api/world`, `/api/vulns`, `/api/indicators`, `/api/alerts`, `/api/events`, `/api/feeds`,
 `/api/watchlist`, `/api/blocklist.txt?min_score=65`, `/api/stream` (server-sent events)
 · `POST /api/scan`, `/api/watchlist`, `/api/alerts/{id}/ack`, `/api/feeds/{name}/refresh`
 · `DELETE /api/watchlist/{id}`. The schema is at `/openapi.json`.

@@ -114,9 +114,9 @@ const staticApi = (() => {
   });
   const getIndicators = () => once("indicators", (packed) => {
     const byKey = new Map(), hosts = new Map();
-    const rows = packed.map(([type, raw, score, severity, first_seen, sources]) => {
+    const rows = packed.map(([type, raw, score, severity, first_seen, sources, country]) => {
       const url = type === "url" ? normalizeUrl(refang(raw)) : null;
-      const row = { type, value: url ? url.value : normalizeIp(raw) ?? raw, host: url ? url.host : "", score, severity, first_seen,
+      const row = { type, value: url ? url.value : normalizeIp(raw) ?? raw, host: url ? url.host : "", score, severity, first_seen, country,
         sources: sources.map(([source, threat, detail]) => ({ source, threat, detail })) };
       byKey.set(type + " " + row.value, row);
       if (row.host) hosts.set(row.host, (hosts.get(row.host) ?? 0) + 1);
@@ -175,6 +175,7 @@ const staticApi = (() => {
     "GET session": () => ({ public: false, admin: true, ephemeral: false, static: true, generated: site.generated }),
     "GET feeds": () => site.feeds,
     "GET events": () => site.events,
+    "GET world": () => site.world,
     "GET summary": async ({ query }) => {
       const open = await openAlerts();
       return { ...site.summary[query.period], open_alerts: open.length, critical_alerts: open.filter((a) => a.severity === "critical").length };
@@ -187,7 +188,7 @@ const staticApi = (() => {
     "GET indicators": async ({ query }) => {
       const q = refang(query.q.trim()).toLowerCase();
       return page((await getIndicators()).rows.filter((i) => (!query.type || i.type === query.type)
-        && (!query.severity || i.severity === query.severity) && i.value.toLowerCase().includes(q)), query);
+        && (!query.severity || i.severity === query.severity) && (!query.country || i.country === query.country) && i.value.toLowerCase().includes(q)), query);
     },
     "POST scan": async ({ body }) => {
       const [{ byCve }, { byKey, hosts }] = await Promise.all([getVulns(), getIndicators()]);
