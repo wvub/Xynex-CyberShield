@@ -177,6 +177,7 @@ const staticApi = (() => {
     "GET events": () => site.events,
     "GET world": () => site.world,
     "GET predictions": () => site.predictions,
+    "GET reports": () => once("history", (history) => history.reports),
     "GET history": () => once("history", (history) => history),
     "GET summary": async ({ query }) => {
       const open = await openAlerts();

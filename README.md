@@ -13,6 +13,7 @@ Features:
 • IOC Monitoring – Track indicators of compromise from integrated intelligence sources.
 • Log Scanner – Analyze logs for suspicious indicators and potential security threats.
 • Watchlist Management – Keep track of important IP addresses and threat indicators.
+• Daily Threat Report – See what changed each day, or follow it in a news reader.
 • Automated Data Updates – Refresh threat intelligence through automated workflows.
 • Threat Intelligence Visualization – Present security information through interactive dashboards.
 Intelligence Sources.

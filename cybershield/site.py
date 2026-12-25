@@ -17,10 +17,12 @@ import httpx
 from .config import Settings
 from .engine import Engine
 from .feeds import FEEDS
+from .newsfeed import atom
 from .store import Store, now
 
 STATIC = Path(__file__).parent / "static"
 REQUIRED = ("kev", "ipsum")  # without these there is no site worth publishing
+FEED_LINK = '<link rel="alternate" type="application/atom+xml" title="Daily report" href="report.xml">\n'
 CSP = ("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; base-uri 'none'; "
        "form-action 'self'\">\n<meta name=\"referrer\" content=\"no-referrer\">\n")
 
@@ -34,6 +36,7 @@ async def poll(settings: Settings, store: Store, client: httpx.AsyncClient | Non
         await asyncio.gather(*(engine.run(f) for f in feeds if f.kind != "scores"))
         await asyncio.gather(*(engine.run(f) for f in feeds if f.kind == "scores"))
         await engine.describe_predictions()
+        store.write_report()
 
 
 def write_site(settings: Settings, store: Store, out: Path) -> None:
@@ -68,6 +71,13 @@ def write_site(settings: Settings, store: Store, out: Path) -> None:
         "predictions": store.predictions(),
         "summary": {period: store.summary(period) for period in ("30d", "90d", "12m")}})
     dump("history.json", store.history())
+    # A closed day never changes, but today's does, and news readers show an entry once. So the feed waits for closed days.
+    closed = [r for r in store.reports() if r["day"] < now()[:10]]
+    if address := os.environ.get("XYNEX_SITE_URL"):
+        (out / "report.xml").write_text(atom(closed, address.rstrip("/") + "/"), "utf-8")
+    else:
+        page = page.replace(FEED_LINK, "")
+        (out / "index.html").write_text(page, "utf-8")
     (out / "blocklist.txt").write_text("".join(f"{ip}\n" for ip in store.blocklist(65)), "utf-8")
 
 

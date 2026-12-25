@@ -155,6 +155,19 @@ ul.worst li:first-child { border-top: 0; }
 .predictions .title { font-weight: 700; font-size: 18px; }
 .predictions .detail { color: var(--muted); font-size: 14px; }
 
+#report-body .moment { margin-bottom: 10px; } #report-body .moment strong { font-size: 20px; letter-spacing: 0; }
+#report-headline { margin: 0 0 6px; max-width: 34ch; font-size: clamp(26px, 4vw, 46px); line-height: 1.08; letter-spacing: -.02em; font-weight: 700; }
+#report-body .card { margin-bottom: 4px; } #report-body .card h2 { margin: 0 0 12px; }
+.report, .movers ul { list-style: none; margin: 0; padding: 0; }
+.report li { padding: 14px 0; border-top: 1px solid var(--raised); }
+.report li p { margin: 0 0 4px; max-width: 80ch; overflow-wrap: anywhere; }
+.report .title { font-weight: 700; font-size: 18px; }
+.leaps li:not(.empty) { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 20px; }
+.leaps .leap { color: var(--muted); } .leaps .leap strong { color: var(--ink); font-size: 30px; line-height: 1; }
+.movers { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 48px; }
+.movers li { display: grid; grid-template-columns: minmax(0, 1fr) auto 100px; gap: 12px; padding: 9px 0; border-top: 1px solid var(--raised); font-variant-numeric: tabular-nums; }
+.movers li.empty { display: block; } .movers .detail { text-align: right; }
+
 #race-box { margin-bottom: 4px; }
 .moment { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; margin: 0 0 16px; }
 .moment strong { font-size: clamp(32px, 5vw, 56px); line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
@@ -188,14 +201,14 @@ ul.worst li:first-child { border-top: 0; }
 body.war { overflow: hidden; }
 body.war > header, body.war > footer { display: none; }
 #view-war { position: fixed; inset: 0; z-index: 4; background: var(--sea); font-size: clamp(16px, 1.5vw, 26px); line-height: 1.35; }
-#war-map { position: absolute; inset: 0; width: 100%; height: 100%; }
+#war-globe, #war-map { position: absolute; inset: 0; width: 100%; height: 100%; }
 #view-war p, #view-war h2 { margin: 0; }
 .war-brand { position: absolute; left: 3vw; top: 3vh; display: flex; align-items: center; gap: 12px; font-weight: 700; }
 #war-card { position: absolute; left: 3vw; bottom: calc(3vh + 5.5em); max-width: min(92vw, 13em * 2.2); padding: .8em 1.1em; background: rgba(23,5,12,.82); }
 #war-card h2 { font-size: clamp(44px, 6.5vw, 120px); line-height: .98; letter-spacing: -.03em; }
 #war-card .rank { color: var(--accent-ink); }
 #war-card .big { font-size: 1.4em; font-weight: 700; }
-#war-flaw { position: absolute; inset: auto 0 0; min-height: 4.2em; display: block; padding: .7em 3vw; background: var(--page); }
+#war-flaw { position: absolute; inset: auto 0 0; min-height: 4.2em; display: block; padding: .7em 3vw; background: rgba(23,5,12,.96); /* not solid: Chromium can cut the globe behind a solid box */ }
 #war-controls { position: absolute; right: 3vw; top: 3vh; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; font-size: 16px; transition: opacity .3s; }
 #war-controls [aria-pressed=true] { background: var(--ink); color: #17050c; }
 body.idle #war-controls { opacity: 0; }
@@ -206,6 +219,7 @@ body.war.idle { cursor: none; }
   header { padding: 12px 16px; } main { padding: 16px; } footer { padding: 0 16px 32px; } .live { font-size: 13px; }
   .map { margin: 0 -16px; } .card .map { margin: 0 -14px; }
   .predictions li { grid-template-columns: 74px minmax(0, 1fr); gap: 12px; padding: 14px; } .predictions .chance { font-size: 27px; }
+  .leaps li:not(.empty) { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .race li { grid-template-columns: 92px minmax(0, 1fr); gap: 10px; } .race .name { font-size: 14px; } .race .fill { height: 26px; }
   .war-brand { top: 68px; } #war-controls { left: 3vw; } #war-controls > * { padding: 8px 10px; } .map #globe { height: min(108vw, 66vh); } .map-tools { position: static; padding: 0 8px 8px; } .ranking button { grid-template-columns: minmax(0, 116px) minmax(0, 1fr) 50px; } nav { order: 3; width: 100%; }
   .section-head { flex-wrap: wrap; } .segmented { margin: 0 0 12px; } td.wide { min-width: 170px; }

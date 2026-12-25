@@ -3,6 +3,7 @@ import gzip
 import json
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from cybershield.engine import Broker, Engine
 from cybershield.extract import classify, extract, normalize_url
 from cybershield.feeds import (FEEDS, FeedError, Indicator, Score, cve_record_url, parse_cve_record, parse_epss,
                                parse_feodo, parse_ipsum, parse_kev, parse_urlhaus)
+from cybershield.newsfeed import atom
 from cybershield.site import poll, write_site
 from cybershield.store import Store
 
@@ -333,7 +335,7 @@ def test_visitors_can_read_but_not_see_or_change_admin_data(public):
     open_routes = {"/", "/healthz", "/openapi.json", "/api/session", "/api/login", "/api/logout", "/api/summary",
                    "/api/indicators", "/api/vulns", "/api/blocklist.txt", "/api/scan", "/api/events",
                    "/api/stream", "/api/feeds", "/api/world",
-                   "/api/predictions", "/api/history"}
+                   "/api/predictions", "/api/history", "/api/reports", "/report.xml"}
     for path, methods in public.get("/openapi.json").json()["paths"].items():
         for method in methods:
             if path not in open_routes:  # a new route is private unless listed above
@@ -344,7 +346,7 @@ def test_visitors_can_read_but_not_see_or_change_admin_data(public):
     assert public.get("/api/indicators").json()["total"] == 1
     assert public.post("/api/scan", json={"text": "1.1.1.1"}).json()["hits"]
     assert "open_alerts" not in public.get("/api/summary").json()
-    everything = "".join(public.get(p).text for p in ("/api/summary", "/api/events", "/api/feeds", "/api/world", "/api/history"))
+    everything = "".join(public.get(p).text for p in ("/api/summary", "/api/events", "/api/feeds", "/api/world", "/api/history", "/api/reports", "/report.xml"))
     assert "secret asset" not in everything
 
 
@@ -527,6 +529,69 @@ def test_history_is_one_row_per_day_and_can_be_restored(store, settings):
             store.import_history(bad)
 
 
+def on(monkeypatch, days_ago):
+    monkeypatch.setattr("cybershield.store.today", lambda: TODAY - timedelta(days=days_ago))
+
+
+def test_daily_reports(store, monkeypatch):
+    epss = lambda day, **chances: [Score(f"CVE-{TODAY.year}-{n[1:]}", c, ago(day)) for n, c in chances.items()]
+    on(monkeypatch, 2)
+    store.ingest(FEEDS["kev"], parse_kev(kev(("CVE-1-1", "Old", ago(40), ""), ("CVE-1-2", "SAP", ago(2), "Known")), None), {})
+    store.ingest(FEEDS["ipsum"], [ip("8.8.8.8"), ip("8.8.4.4"), ip("1.1.1.1")], {})
+    store.ingest(FEEDS["epss"], epss(2, _0001=.10, _0002=.50, _0003=.20), {})
+    first = store.write_report()
+    assert [f["cve"] for f in first["flaws"]] == ["CVE-1-2"]
+    assert (first["since"], first["up"], first["down"], first["jumps"]) == ("", [], [], [])
+    assert first["headline"] == "1 new flaw under attack, 1 used by ransomware"
+
+    on(monkeypatch, 1)
+    # Added late the day before, after that day's last check
+    store.ingest(FEEDS["kev"], parse_kev(kev(("CVE-1-1", "Old", ago(40), ""), ("CVE-1-2", "SAP", ago(2), "Known"), ("CVE-1-3", "Late", ago(2), "")), None), {})
+    store.ingest(FEEDS["ipsum"], [ip("8.8.8.8"), ip("1.1.1.1"), ip("1.0.0.1"), ip("1.1.1.2")], {})
+    store.ingest(FEEDS["epss"], epss(1, _0001=.90, _0002=.52, _0003=.30), {})
+    assert set(store.undescribed()) >= {f"CVE-{TODAY.year}-0001", f"CVE-{TODAY.year}-0003"}
+    store.describe(f"CVE-{TODAY.year}-0001", {"title": "Bad", "vendor": "V", "product": "P", "published": "", "rejected": False})
+    second = store.write_report()
+    assert store.write_report() == second  # checking again the same day changes nothing
+    assert [f["cve"] for f in second["flaws"]] == ["CVE-1-3"]
+    assert second["up"] == [{"code": "AU", "before": 1, "total": 3}]
+    assert second["down"] == [{"code": "US", "before": 2, "total": 1}]
+    assert [(j["cve"][-4:], j["before"], j["chance"], j["title"]) for j in second["jumps"]] == [("0001", .1, .9, "Bad"), ("0003", .2, .3, "")]
+    assert second["headline"] == "1 new flaw under attack; 1 more hostile address; 2 flaws suddenly more likely to be attacked"
+
+    on(monkeypatch, 0)
+    store.feed_unchanged("ipsum")
+    third = store.write_report()  # nothing new, and yesterday's news is not repeated
+    assert (third["flaws"], third["jumps"], third["headline"]) == ([], [], "A quiet day: nothing new so far")
+    assert [r["day"] for r in store.reports()] == [ago(0), ago(1), ago(2)]
+    assert store.reports()[1] == second
+
+
+def test_reports_survive_a_lost_database(store, settings, tmp_path, monkeypatch):
+    on(monkeypatch, 1)
+    store.ingest(FEEDS["ipsum"], [ip("8.8.8.8")], {})
+    store.write_report()
+    on(monkeypatch, 0)
+    saved = json.loads(json.dumps(store.history()))
+    fresh = Store(str(tmp_path / "fresh.db"))
+    fresh.import_history(saved)
+    assert fresh.reports() == store.reports()
+    fresh.import_history({**saved, "reports": [{"day": ago(3)}]})  # incomplete: left out
+    assert fresh.reports() == store.reports()
+
+
+def test_report_feed():
+    report = {"day": "2026-12-24", "headline": "1 new flaw & more", "jumps": [{"cve": "CVE-1-9", "vendor": "", "product": "", "before": .1, "chance": .5}],
+              "flaws": [{"cve": "CVE-1-2", "vendor": "<b>", "product": "X"}]}
+    root = ET.fromstring(atom([report], "https://x.example/"))
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    assert root.find("a:entry/a:id", ns).text == "https://x.example/#report/2026-12-24"
+    assert "1 new flaw & more" in root.find("a:entry/a:title", ns).text
+    assert "<b> X (CVE-1-2)" in root.find("a:entry/a:content", ns).text
+    assert "CVE-1-9 (CVE-1-9), 10% to 50%" in root.find("a:entry/a:content", ns).text
+    assert ET.fromstring(atom([], "https://x.example/")).findall("a:entry", ns) == []
+
+
 def test_history_counts_flaws_by_month(store):
     store.ingest(FEEDS["kev"], parse_kev(kev(("CVE-1-1", "SAP", "2024-01-02", ""), ("CVE-1-2", "SAP", "2024-01-30", ""),
                                               ("CVE-1-3", "Acme", "2024-03-01", "")), None), {})
@@ -561,6 +626,7 @@ def test_static_site_contents(tmp_path):
     assert len(json.loads((out / "data/site.json").read_text())["world"]["countries"]) > 240
     assert (out / "static/world.json").exists()
     assert json.loads((out / "data/history.json").read_text())["days"] == [ago(0)]
+    assert "report.xml" not in (out / "index.html").read_text().split("<body")[0]  # no feed without an address for it
     page = (out / "index.html").read_text()
     assert page.index("static-api.js") < page.index("static/app.js")
     assert 'src="/' not in page and 'href="/' not in page  # the site lives under /<repo>/

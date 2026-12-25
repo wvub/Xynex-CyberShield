@@ -415,9 +415,9 @@ $("watch-form").addEventListener("submit", act(async (e) => {
 /* Navigation */
 const views = { overview: loadOverview, countries: loadCountries, vulns: loadVulns,
   indicators: () => Promise.all([world ? null : getWorld(), loadIndicators()]), scan: async () => {}, watchlist: loadWatchlist,
-  predictions: loadPredictions, time: loadTime, war: loadWar, arcade: loadArcade, login: async () => $("login-form").elements.password.focus() };
+  report: loadReport, predictions: loadPredictions, time: loadTime, war: loadWar, arcade: loadArcade, login: async () => $("login-form").elements.password.focus() };
 function current() {
-  const view = location.hash.slice(1);
+  const [view] = location.hash.slice(1).split("/");
   const allowed = view === "login" ? session.public && !session.admin : view === "watchlist" ? session.admin : true;
   return Object.hasOwn(views, view) && allowed ? view : "overview";
 }
@@ -445,7 +445,7 @@ let pending;
 const reloadSoon = () => {
   clearTimeout(pending);
   // Spread visitors out so a feed update does not bring every browser back at the same instant.
-  pending = setTimeout(() => { if (["overview", "war"].includes(current())) act(views[current()])(); }, session.admin ? 300 : 300 + Math.random() * 4000);
+  pending = setTimeout(() => { if (["overview", "report", "war"].includes(current())) act(views[current()])(); }, session.admin ? 300 : 300 + Math.random() * 4000);
 };
 const setLive = (state, text) => { $("live").className = "live " + state; $("live").textContent = text; };
 let lost = false;

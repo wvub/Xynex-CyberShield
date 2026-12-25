@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS history (
   day TEXT NOT NULL, country TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, country)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scores (cve TEXT PRIMARY KEY, chance REAL NOT NULL, date TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS scores_chance ON scores (chance DESC);
+CREATE TABLE IF NOT EXISTS scores_before (cve TEXT PRIMARY KEY, chance REAL NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reports (day TEXT PRIMARY KEY, report TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cve_info (cve TEXT PRIMARY KEY, info TEXT NOT NULL) WITHOUT ROWID;
 """
 
@@ -53,11 +55,29 @@ MAX_ITEM_EVENTS = 25  # per feed run, so one big update can't flood the activity
 KEEP_EVENTS = 5000
 KEEP_HISTORY_DAYS = 730
 MIN_CHANCE = 0.1  # lower scores are only kept for recent or known-exploited flaws
+KEEP_REPORTS = 60
+MIN_JUMP = 0.05  # a smaller rise in attack chance is not news
 BACKFILL_DAYS = 90  # how far back a new keyword watch looks for vulnerabilities
 
 
 def severity_for(score: int) -> str:
     return "critical" if score >= 85 else "high" if score >= 65 else "medium" if score >= 40 else "low"
+
+
+def _headline(report: dict) -> str:
+    """One sentence that sums up the day, for the page and the feed."""
+    flaws, gang = len(report["flaws"]), sum(1 for f in report["flaws"] if f["ransomware"])
+    parts = []
+    if flaws:
+        parts.append(f"{flaws} new {'flaw' if flaws == 1 else 'flaws'} under attack"
+                     + (f", {gang} used by ransomware" if gang else ""))
+    if report["since"] and report["total"] != report["before"]:
+        change = report["total"] - report["before"]
+        parts.append(f"{abs(change):,} {'more' if change > 0 else 'fewer'} hostile {'address' if abs(change) == 1 else 'addresses'}")
+    if report["jumps"]:
+        parts.append(f"{len(report['jumps'])} {'flaw' if len(report['jumps']) == 1 else 'flaws'} suddenly more likely to be attacked")
+    text = "; ".join(parts) or "A quiet day: nothing new so far"
+    return text[0].upper() + text[1:]
 
 
 class _Combine:
@@ -205,6 +225,10 @@ class Store:
         """Keep the scores we can show: known-exploited flaws, recent ones, and anything likely."""
         known = {r[0] for r in db.execute("SELECT cve FROM vulns")}
         recent = Store._recent_cves()
+        before = db.execute("SELECT date FROM scores LIMIT 1").fetchone()
+        if before and items and items[0].date > before["date"]:  # a new forecast: remember the last one to compare
+            db.execute("DELETE FROM scores_before")
+            db.execute("INSERT INTO scores_before SELECT cve, chance FROM scores")
         db.execute("DELETE FROM scores")
         db.executemany("INSERT OR REPLACE INTO scores VALUES (?,?,?)", (
             (s.cve, s.chance, s.date) for s in items
@@ -418,7 +442,54 @@ class Store:
                 countries.setdefault(country, [0] * len(days))[at[day]] = count
             flaws = [list(r) for r in db.execute(
                 "SELECT substr(date_added, 1, 7), vendor, COUNT(*) FROM vulns GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2")]
-        return {"days": days, "countries": countries, "flaws": flaws}
+        return {"days": days, "countries": countries, "flaws": flaws, "reports": self.reports()}
+
+    def _jumps(self, db, limit: int = 6) -> list[dict]:
+        return [dict(r) for r in db.execute(
+            "SELECT s.cve, s.chance, b.chance AS before FROM scores s JOIN scores_before b USING (cve)"
+            " WHERE s.chance - b.chance >= ? ORDER BY s.chance - b.chance DESC, s.cve DESC LIMIT ?", (MIN_JUMP, limit))]
+
+    def write_report(self) -> dict:
+        """What changed today. Rewritten on every check until the day (in UTC) is over, then left alone."""
+        day = today().isoformat()
+        with self._connect(write=True) as db:
+            earlier = [json.loads(r[0]) for r in db.execute("SELECT report FROM reports WHERE day < ?", (day,))]
+            # CISA can add a flaw late in the day, after our last check, so look back and skip what was reported.
+            told = {f["cve"] for r in earlier for f in r["flaws"]}
+            flaws = [{k: r[k] for k in ("cve", "vendor", "product", "name", "action", "ransomware")} for r in db.execute(
+                "SELECT * FROM vulns WHERE date_added >= ? ORDER BY ransomware DESC, date_added DESC, cve DESC",
+                ((today() - timedelta(days=3 if earlier else 1)).isoformat(),)) if r["cve"] not in told]
+
+            scored = (db.execute("SELECT date FROM scores LIMIT 1").fetchone() or {"date": ""})["date"]
+            jumps = []
+            if scored and scored not in {r["scored"] for r in earlier}:
+                for jump in self._jumps(db):
+                    known = db.execute("SELECT vendor, product, name AS title FROM vulns WHERE cve=?", (jump["cve"],)).fetchone()
+                    info = db.execute("SELECT info FROM cve_info WHERE cve=?", (jump["cve"],)).fetchone()
+                    info = dict(known) if known else json.loads(info["info"]) if info else {}
+                    if not info.get("rejected"):
+                        jumps.append({**jump, **{k: info.get(k, "") for k in ("vendor", "product", "title")}})
+
+            counts: dict[str, dict[str, int]] = {}
+            days = [r[0] for r in db.execute("SELECT DISTINCT day FROM history WHERE day <= ? ORDER BY day DESC LIMIT 2", (day,))]
+            for r in db.execute(f"SELECT * FROM history WHERE day IN ({','.join('?' * len(days))})", days):
+                counts.setdefault(r["day"], {})[r["country"]] = r["count"]
+            new, old = counts.get(day, {}), counts.get(days[1], {}) if len(days) == 2 and days[0] == day else {}
+            moves = sorted(((code, old.get(code, 0), new.get(code, 0)) for code in new.keys() | old.keys() if code) if old else (),
+                           key=lambda m: (-abs(m[2] - m[1]), m[0]))
+            moved = lambda way: [{"code": c, "before": b, "total": t} for c, b, t in moves if (t - b) * way > 0][:5]
+            report = {"day": day, "since": days[1] if old else "", "total": sum(new.values()), "before": sum(old.values()),
+                      "flaws": flaws, "up": moved(1), "down": moved(-1), "jumps": jumps,
+                      "scored": scored if scored not in {r["scored"] for r in earlier} else ""}
+            report["headline"] = _headline(report)
+            db.execute("INSERT OR REPLACE INTO reports VALUES (?,?)", (day, json.dumps(report)))
+            db.execute("DELETE FROM reports WHERE day NOT IN (SELECT day FROM reports ORDER BY day DESC LIMIT ?)", (KEEP_REPORTS,))
+        return report
+
+    def reports(self) -> list[dict]:
+        """Newest first."""
+        with self._connect() as db:
+            return [json.loads(r[0]) for r in db.execute("SELECT report FROM reports ORDER BY day DESC")]
 
     def import_history(self, saved: dict) -> int:
         """Fill in days we have no record of. Returns how many were added. Raises ValueError if malformed."""
@@ -428,11 +499,15 @@ class Store:
                     for country, counts in countries.items() for i, day in enumerate(days)]
             if any(not re.fullmatch("([A-Z]{2})?", c) or n < 0 or day > today().isoformat() for day, c, n in rows):
                 raise ValueError("bad value")
+            reports = [(date.fromisoformat(r["day"]).isoformat(), json.dumps(r)) for r in saved.get("reports", [])
+                       if {"since", "total", "before", "flaws", "up", "down", "jumps", "scored", "headline"} <= r.keys()
+                       and r["day"] < today().isoformat()]
         except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
             raise ValueError(f"Unusable history: {exc!r}") from None
         with self._connect(write=True) as db:
             have = {r[0] for r in db.execute("SELECT DISTINCT day FROM history")}
             db.executemany("INSERT INTO history VALUES (?,?,?)", [r for r in rows if r[0] not in have and r[2]])
+            db.executemany("INSERT OR IGNORE INTO reports VALUES (?,?)", reports)
         return len(set(days) - have)
 
     def predictions(self, limit: int = 30) -> dict:
@@ -450,7 +525,10 @@ class Store:
     def undescribed(self) -> list[str]:
         with self._connect() as db:
             known = {r[0] for r in db.execute("SELECT cve FROM cve_info")}
-        return [p["cve"] for p in self.predictions(40)["items"] if p["cve"] not in known]
+            known |= {r[0] for r in db.execute("SELECT cve FROM vulns")}
+            jumps = [j["cve"] for j in self._jumps(db)]
+        wanted = dict.fromkeys([p["cve"] for p in self.predictions(40)["items"]] + jumps)
+        return [cve for cve in wanted if cve not in known]
 
     def describe(self, cve: str, info: dict) -> None:
         with self._connect(write=True) as db:

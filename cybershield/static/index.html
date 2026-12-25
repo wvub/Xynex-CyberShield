@@ -7,6 +7,7 @@
 <meta name="description" content="World map of malicious internet addresses, with a live view of exploited vulnerabilities and malicious IPs and URLs from public threat feeds.">
 <title>Xynex CyberShield</title>
 <link rel="icon" href="static/icon.svg">
+<link rel="alternate" type="application/atom+xml" title="Daily report" href="report.xml">
 <link rel="stylesheet" href="static/style.css">
 <script src="static/map.js" defer></script>
 <script src="static/globe.js" defer></script>
@@ -19,6 +20,7 @@
   <a class="brand" href="#overview"><img src="static/icon.svg" alt="" width="26" height="26">Xynex CyberShield</a>
   <nav aria-label="Main">
     <a href="#overview">Overview</a>
+    <a href="#report">Today</a>
     <a href="#countries">Countries</a>
     <a href="#vulns">Vulnerabilities</a>
     <a href="#indicators">Indicators</a>
@@ -144,6 +146,24 @@
     <div class="pager" id="indicators-pager"></div>
   </section>
 
+  <section id="view-report" hidden>
+    <h1>Daily report</h1>
+    <p id="report-empty" class="lede" hidden>The first report is written with the next update.</p>
+    <div id="report-body">
+      <div class="moment"><strong id="report-day"></strong><a id="report-older">Day before</a><a id="report-newer">Day after</a></div>
+      <p id="report-headline"></p>
+      <p class="map-note" id="report-note"></p>
+      <article class="card"><h2>New flaws under attack</h2><ul id="report-flaws" class="report"></ul></article>
+      <article class="card"><h2>Biggest rises in attack chance</h2><ul id="report-jumps" class="report leaps"></ul></article>
+      <article class="card">
+        <h2>Countries on the move</h2>
+        <p class="lede" id="report-since"></p>
+        <div class="movers"><div><h3>More listed addresses</h3><ul id="report-up"></ul></div><div><h3>Fewer listed addresses</h3><ul id="report-down"></ul></div></div>
+      </article>
+      <p class="map-note">Written automatically from the threat lists. To get each finished day in a news reader, <a id="report-follow" href="report.xml">follow the feed</a>.</p>
+    </div>
+  </section>
+
   <section id="view-predictions" hidden>
     <h1>Likely to be attacked next</h1>
     <p class="lede">New flaws that CISA hasn't confirmed as attacked, with the chance that attackers will try them in the next 30 days. <span id="predictions-date"></span></p>
@@ -184,7 +204,8 @@
 
   <section id="view-war" hidden>
     <h1 class="sr">War room</h1>
-    <canvas id="war-map" role="img" aria-label="World map that visits the most listed countries one by one"></canvas>
+    <canvas id="war-globe" role="img" aria-label="Globe that visits the most listed countries one by one"></canvas>
+    <canvas id="war-map" hidden role="img" aria-label="World map that visits the most listed countries one by one"></canvas>
     <p class="war-brand"><img src="static/icon.svg" alt="" width="30" height="30">Xynex CyberShield</p>
     <div id="war-card"></div>
     <p id="war-flaw"></p>
