@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import json
+import re
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
@@ -632,6 +633,21 @@ def test_static_site_contents(tmp_path):
     assert 'src="/' not in page and 'href="/' not in page  # the site lives under /<repo>/
     everything = "".join(f.read_text("utf-8", "replace") for f in out.rglob("*") if f.is_file())
     assert "sekret" not in everything and "http://bad.test" not in everything
+
+
+def test_shared_links_show_a_picture(tmp_path, monkeypatch):
+    settings = Settings(db_path=str(tmp_path / "s.db"), abusech_key="", webhook_url="", ipsum_min_level=3)
+    out = tmp_path / "out"
+    build(settings, out)
+    assert "og:image" not in (out / "index.html").read_text()  # it only works with a full address
+    monkeypatch.setenv("XYNEX_SITE_URL", "https://me.test/shield")
+    build(settings, out)
+    page = (out / "index.html").read_text()
+    assert 'property="og:image" content="https://me.test/shield/static/share.jpg"' in page
+    for name in re.findall(r'(?:src|href)="(static/[^"]+)"', page) + ["static/share.jpg"]:
+        assert (out / name).exists(), name
+    # A page name that is also an element's id would make the browser scroll down to that element.
+    assert not set(re.findall(r'href="#(\w+)"', page)) & set(re.findall(r'id="([\w-]+)"', page))
 
 
 def test_static_site_survives_a_feed_outage_but_never_publishes_empty(tmp_path):

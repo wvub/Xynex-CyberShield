@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#17050c">
 <meta name="description" content="World map of malicious internet addresses, with a live view of exploited vulnerabilities and malicious IPs and URLs from public threat feeds.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Xynex CyberShield">
+<meta property="og:description" content="See the world's hostile internet addresses on a 3D globe, the flaws being attacked right now, and what changed today.">
 <title>Xynex CyberShield</title>
 <link rel="icon" href="static/icon.svg">
 <link rel="alternate" type="application/atom+xml" title="Daily report" href="report.xml">
@@ -21,15 +24,30 @@
   <nav aria-label="Main">
     <a href="#overview">Overview</a>
     <a href="#report">Today</a>
-    <a href="#countries">Countries</a>
-    <a href="#vulns">Vulnerabilities</a>
-    <a href="#indicators">Indicators</a>
-    <a href="#predictions">Predictions</a>
-    <a href="#scan">Scan</a>
-    <a href="#watchlist" data-admin>Watchlist</a>
-    <a href="#time">Time machine</a>
-    <a href="#arcade">Arcade</a>
-    <a href="#war">War room</a>
+    <div class="group">
+      <button type="button" aria-expanded="false" aria-controls="menu-threats">Threats</button>
+      <div class="menu" id="menu-threats" hidden>
+        <a href="#countries">Countries<span>Where hostile addresses are</span></a>
+        <a href="#vulns">Vulnerabilities<span>Flaws used in real attacks</span></a>
+        <a href="#indicators">Indicators<span>Every listed address and URL</span></a>
+        <a href="#predictions">Predictions<span>What may be attacked next</span></a>
+      </div>
+    </div>
+    <div class="group">
+      <button type="button" aria-expanded="false" aria-controls="menu-tools">Tools</button>
+      <div class="menu" id="menu-tools" hidden>
+        <a href="#scan">Scan<span>Check logs, emails or any text</span></a>
+        <a href="#watchlist" data-admin>Watchlist<span>Get alerts about what you use</span></a>
+      </div>
+    </div>
+    <div class="group">
+      <button type="button" aria-expanded="false" aria-controls="menu-explore">Explore</button>
+      <div class="menu" id="menu-explore" hidden>
+        <a href="#war">War room<span>The globe in full screen</span></a>
+        <a href="#arcade">Arcade<span>Shoot down real flaws</span></a>
+        <a href="#time">Time machine<span>Replay attacks since 2021</span></a>
+      </div>
+    </div>
   </nav>
   <span id="live" class="live" role="status">Connecting</span>
   <a class="button" id="sign-in" href="#login" hidden>Sign in</a>
@@ -55,7 +73,21 @@
         <button id="motion" class="quiet" type="button" aria-pressed="false">Pause motion</button><button id="flat" class="quiet" type="button">Flat map</button>
       </div>
     </div>
-    <p class="map-note">Every listed address is placed at random inside the country where its network is registered. The taller and brighter a spot, the more there are. Attackers often use rented or hacked machines abroad, so this doesn't show where they live. Rings mark critical addresses. The sparks are just for looks.</p>
+    <p class="map-note">Each address sits at a random spot in the country where its network is registered. Many are rented or hacked machines, so this isn't where the attackers live. Rings mark critical addresses. The sparks are just for looks.</p>
+
+    <article class="card" id="today" hidden>
+      <div>
+        <p class="when" id="today-day"></p>
+        <h2 id="today-headline"></h2>
+        <a href="#report">Read the full report</a>
+      </div>
+      <ul id="today-movers" aria-label="Biggest changes by country"></ul>
+    </article>
+
+    <article class="card" id="alerts-card" hidden>
+      <div class="card-head"><h2>Open alerts</h2><button id="ack-all" class="quiet">Acknowledge all</button></div>
+      <ul id="alerts" class="feed"></ul>
+    </article>
 
     <div class="grid two" id="world">
       <article class="card">
@@ -65,17 +97,11 @@
       <article class="card" id="country" aria-live="polite"></article>
     </div>
 
-    <div class="tiles" id="tiles"></div>
-
-    <div class="grid two">
-      <article class="card" data-admin>
-        <div class="card-head"><h2>Open alerts</h2><button id="ack-all" class="quiet" hidden>Acknowledge all</button></div>
-        <ul id="alerts" class="feed"></ul>
-      </article>
-      <article class="card">
-        <div class="card-head"><h2 data-static="Recent changes">Live activity</h2></div>
-        <ul id="events" class="feed" aria-live="polite"></ul>
-      </article>
+    <h2>Explore</h2>
+    <div class="doors">
+      <a href="#war"><img src="static/door-war.jpg" alt="" width="1120" height="700" loading="lazy"><span><strong>War room</strong> The globe in full screen, flying from country to country</span></a>
+      <a href="#arcade"><img src="static/door-arcade.jpg" alt="" width="800" height="400" loading="lazy"><span><strong>Arcade</strong> Shoot down real flaws</span></a>
+      <a href="#time"><img src="static/door-time.jpg" alt="" width="800" height="400" loading="lazy"><span><strong>Time machine</strong> Replay attacks since 2021</span></a>
     </div>
 
     <div class="section-head">
@@ -84,6 +110,7 @@
         <button data-period="30d">30 days</button><button data-period="90d">90 days</button><button data-period="12m">12 months</button>
       </div>
     </div>
+    <p class="lede" id="flaws-now"></p>
     <div class="grid two" id="charts">
       <article class="card">
         <h3 id="trend-title"></h3>
@@ -96,11 +123,11 @@
       </article>
     </div>
 
-    <h2>Right now</h2>
+    <h2>Behind the numbers</h2>
     <div class="grid two">
       <article class="card">
-        <h3>Malicious indicators by severity</h3>
-        <div id="severity" class="bars"></div>
+        <h3 data-static="Recent changes">Live activity</h3>
+        <ul id="events" class="feed" aria-live="polite"></ul>
       </article>
       <article class="card">
         <h3>Threat feeds</h3>
@@ -116,7 +143,7 @@
       <input type="search" name="q" placeholder="Find a country" aria-label="Find a country">
       <select name="sort" aria-label="Sort by"><option value="total">Most listed</option><option value="critical">Most critical</option><option value="rate">Highest rate</option><option value="name">Name</option></select>
     </form>
-    <div id="countries-table" class="card scroll"></div>
+    <div id="countries-table" class="card scroll rows"></div>
     <p class="map-note" id="countries-note"></p>
   </section>
 
@@ -128,7 +155,7 @@
       <label><input type="checkbox" name="ransomware" value="true"> Used by ransomware</label>
       <select name="sort" aria-label="Sort by"><option value="new">Newest first</option><option value="chance">Highest attack chance</option></select>
     </form>
-    <div id="vulns-table" class="card scroll"></div>
+    <div id="vulns-table" class="card scroll rows"></div>
     <div class="pager" id="vulns-pager"></div>
   </section>
 
@@ -142,7 +169,7 @@
       <select name="country" id="country-filter" aria-label="Country"><option value="">All countries</option></select>
       <a class="button" id="blocklist" href="api/blocklist.txt?min_score=65" download="blocklist.txt">Download IP blocklist (high and above)</a>
     </form>
-    <div id="indicators-table" class="card scroll"></div>
+    <div id="indicators-table" class="card scroll rows"></div>
     <div class="pager" id="indicators-pager"></div>
   </section>
 
@@ -167,7 +194,7 @@
   <section id="view-predictions" hidden>
     <h1>Likely to be attacked next</h1>
     <p class="lede">New flaws that CISA hasn't confirmed as attacked, with the chance that attackers will try them in the next 30 days. <span id="predictions-date"></span></p>
-    <ol id="predictions" class="predictions"></ol>
+    <ol id="predictions-list" class="predictions"></ol>
     <p class="map-note">The chances come from <a href="https://www.first.org/epss/" rel="noreferrer">EPSS</a>, a public model run by FIRST that learns from real attacks around the world. It is a forecast, not a certainty: some flaws with a high chance are never used, and some with a low one are. Many are already being tried somewhere.</p>
   </section>
 
@@ -193,7 +220,7 @@
     <h1>Threat arcade</h1>
     <div class="arcade">
       <div class="cabinet">
-        <canvas id="arcade" tabindex="0" role="application" aria-label="Space game. Arrow keys move, space fires, P pauses."></canvas>
+        <canvas id="arcade-screen" tabindex="0" role="application" aria-label="Space game. Arrow keys move, space fires, P pauses."></canvas>
         <div id="arcade-cover"><h2 id="arcade-title"></h2><p id="arcade-text"></p><button id="arcade-play" class="primary" type="button">Play</button>
           <p class="detail">Mouse: move and hold to fire. Keyboard: arrows and space, P to pause. Phone: slide your finger.</p></div>
       </div>
@@ -226,6 +253,8 @@
         <label class="button">Load a file<input type="file" id="scan-file" class="sr"></label>
       </div>
     </form>
+    <div class="examples" id="scan-examples"><span>Not sure what to paste? Try:</span>
+      <button type="button" data-example="log">A firewall log</button><button type="button" data-example="email">A security email</button></div>
     <div id="scan-result" role="status"></div>
   </section>
 
@@ -239,7 +268,9 @@
       <button class="primary">Watch</button>
     </form>
     <p id="watch-message" role="status"></p>
-    <div id="watch-table" class="card scroll"></div>
+    <div class="examples" id="watch-examples" hidden><span>Start by watching:</span>
+      <button type="button">Microsoft</button><button type="button">Apple</button><button type="button">Google</button><button type="button">WordPress</button><button type="button">Cisco</button></div>
+    <div id="watch-table" class="card scroll rows"></div>
   </section>
 
   <section id="view-login" hidden>
