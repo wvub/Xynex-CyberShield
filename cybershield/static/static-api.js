@@ -108,6 +108,7 @@ const staticApi = (() => {
     return mine[name] ??= load(`data/${name}.json?v=${encodeURIComponent(site.generated)}`).then(build)
       .catch((error) => { delete mine[name]; throw error; });
   };
+  const getHistory = () => once("history", (history) => history); // shared by two routes, so it is kept whole
   const getVulns = () => once("vulns", (rows) => {
     const byCve = new Map(rows.map((v) => [v.cve, v]));
     return { rows, byCve };
@@ -177,8 +178,8 @@ const staticApi = (() => {
     "GET events": () => site.events,
     "GET world": () => site.world,
     "GET predictions": () => site.predictions,
-    "GET reports": () => once("history", (history) => history.reports),
-    "GET history": () => once("history", (history) => history),
+    "GET reports": async () => (await getHistory()).reports,
+    "GET history": () => getHistory(),
     "GET summary": async ({ query }) => {
       const open = await openAlerts();
       return { ...site.summary[query.period], open_alerts: open.length, critical_alerts: open.filter((a) => a.severity === "critical").length };

@@ -678,3 +678,22 @@ def test_browser_matching_agrees_with_python():
     found, kinds = json.loads(result.stdout)
     assert {(f["kind"], f["value"]): {"count": f["count"], "line": f["line"]} for f in found} == extract(text)
     assert [tuple(k) for k in kinds] == [classify(v) for v in values]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+@pytest.mark.parametrize("order", [["reports", "history", "reports"], ["history", "reports", "history"]])
+def test_static_pages_that_share_a_file_do_not_break_each_other(order):
+    code = """
+      const files = { site: { generated: "now" }, history: { days: ["d"], countries: {}, flaws: [], reports: [{ day: "d" }] } };
+      globalThis.fetch = async (path) => ({ ok: true, json: async () => structuredClone(files[/data\\/(\\w+)/.exec(path)[1]]) });
+      const staticApi = new Function(require("fs").readFileSync(process.argv[1], "utf8") + "; return staticApi;")();
+      (async () => {
+        const seen = [];
+        for (const route of JSON.parse(process.argv[2])) seen.push(await staticApi.request(route, {}));
+        console.log(JSON.stringify(seen));
+      })();
+    """
+    script = Path(__file__).parent.parent / "cybershield/static/static-api.js"
+    result = subprocess.run(["node", "-e", code, str(script), json.dumps(order)], capture_output=True, text=True, check=True)
+    for route, answer in zip(order, json.loads(result.stdout)):
+        assert (answer["days"] if route == "history" else [r["day"] for r in answer]) == ["d"]
