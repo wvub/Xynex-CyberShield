@@ -6,6 +6,7 @@ The database (XYNEX_DB) carries history between runs: first-seen dates, recent c
 good data for any feed that is down.
 """
 import asyncio
+import html
 import json
 import os
 import shutil
@@ -23,6 +24,10 @@ from .store import Store, now
 STATIC = Path(__file__).parent / "static"
 REQUIRED = ("kev", "ipsum")  # without these there is no site worth publishing
 FEED_LINK = '<link rel="alternate" type="application/atom+xml" title="Daily report" href="report.xml">\n'
+SHARE = ('<meta property="og:url" content="{0}">\n<meta property="og:image" content="{0}static/share.jpg">\n'
+         '<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">\n'
+         '<meta property="og:image:alt" content="A glowing red globe covered in hostile internet addresses">\n'
+         '<meta name="twitter:card" content="summary_large_image">\n')
 CSP = ("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; base-uri 'none'; "
        "form-action 'self'\">\n<meta name=\"referrer\" content=\"no-referrer\">\n")
 
@@ -52,7 +57,6 @@ def write_site(settings: Settings, store: Store, out: Path) -> None:
     page = page.replace("<title>", CSP + "<title>", 1)
     page = page.replace('<script src="static/app.js"',
                         '<script src="static/static-api.js" defer></script>\n<script src="static/app.js"', 1)
-    (out / "index.html").write_text(page, "utf-8")
 
     def dump(name: str, data) -> None:
         text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -74,10 +78,13 @@ def write_site(settings: Settings, store: Store, out: Path) -> None:
     # A closed day never changes, but today's does, and news readers show an entry once. So the feed waits for closed days.
     closed = [r for r in store.reports() if r["day"] < now()[:10]]
     if address := os.environ.get("XYNEX_SITE_URL"):
-        (out / "report.xml").write_text(atom(closed, address.rstrip("/") + "/"), "utf-8")
+        address = address.rstrip("/") + "/"
+        (out / "report.xml").write_text(atom(closed, address), "utf-8")
+        # Chat apps show this picture beside a shared link. They need its full address.
+        page = page.replace("<title>", SHARE.format(html.escape(address)) + "<title>", 1)
     else:
         page = page.replace(FEED_LINK, "")
-        (out / "index.html").write_text(page, "utf-8")
+    (out / "index.html").write_text(page, "utf-8")
     (out / "blocklist.txt").write_text("".join(f"{ip}\n" for ip in store.blocklist(65)), "utf-8")
 
 

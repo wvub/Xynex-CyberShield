@@ -130,8 +130,31 @@ function bars(target, rows, empty) {
 /* Tables: a cell is a string, a node, or [className, content...] */
 function table(heads, rows) {
   const cell = (c) => Array.isArray(c) ? el("td", { className: c[0] }, ...c.slice(1)) : el("td", {}, c);
-  return el("table", {}, el("thead", {}, el("tr", {}, ...heads.map((h) => el("th", { scope: "col" }, h)))),
-    el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map(cell)))));
+  /* On phones each row becomes a card, which drops the browser's own table roles, so they are spelled out. */
+  const labelled = (c, i) => { const node = cell(c); node.dataset.label = heads[i]; node.setAttribute("role", "cell"); return node; };
+  return el("table", { role: "table" }, el("thead", { role: "rowgroup" }, el("tr", { role: "row" }, ...heads.map((h) => el("th", { scope: "col", role: "columnheader" }, h)))),
+    el("tbody", { role: "rowgroup" }, ...rows.map((r) => el("tr", { role: "row" }, ...r.map(labelled)))));
+}
+/* A bar for a share from 0 to 1, next to the number it shows */
+function gauge(share, kind) {
+  const fill = el("i");
+  fill.style.width = share ? `max(2px, ${share * 100}%)` : "0";
+  if (kind === "heat") fill.style.backgroundSize = `${100 / Math.max(share, .01)}% 100%`; // the colour shows how far along the whole bar it is
+  return el("span", { className: `gauge ${kind}${share >= .5 ? " hot" : ""}` }, fill);
+}
+/* Counts up to a number once, the first time it is shown */
+const counted = new Map();
+function countUp(node, to, text) {
+  const first = !counted.has(node);
+  counted.set(node, node.textContent = text(to));
+  if (!first || calm.matches || document.hidden) return;
+  const from = Math.max(10 ** Math.floor(Math.log10(to)), Math.round(to * .6)), start = performance.now(); // same number of digits, so nothing moves
+  const step = (at) => {
+    const t = Math.min(1, Math.max(0, at - start) / 1100);
+    node.textContent = t < 1 ? text(Math.round(from + (to - from) * (1 - (1 - t) ** 3))) : counted.get(node);
+    if (t < 1) requestAnimationFrame(step);
+  };
+  step(start);
 }
 const detail = (text) => el("div", { className: "detail" }, text);
 
@@ -190,7 +213,8 @@ async function getWorld() {
 async function loadWorld() {
   await getWorld();
   const listed = world.countries.filter((c) => c.total), all = listed.reduce((n, c) => n + c.total, world.unknown);
-  $("headline").textContent = all ? `${number(all)} hostile addresses across ${plural(listed.length, "country", "countries")}` : "Malicious addresses around the world";
+  if (all) countUp($("headline"), all, (n) => `${number(n)} hostile addresses across ${plural(listed.length, "country", "countries")}`);
+  else $("headline").textContent = "Malicious addresses around the world";
   const most = Math.max(1, ...listed.map((c) => c.total));
   $("top-countries").replaceChildren(...listed.slice(0, 10).map((c) => {
     const fill = el("span", { className: "fill" });
@@ -246,14 +270,14 @@ async function loadCountries() {
 }
 function drawCountries() {
   const { q, sort } = Object.fromEntries(new FormData($("countries-form")));
-  const all = world.countries.reduce((n, c) => n + c.total, world.unknown);
+  const all = world.countries.reduce((n, c) => n + c.total, world.unknown), most = Math.max(1, ...world.countries.map((c) => c.total));
   const rows = world.countries.map((c, i) => ({ ...c, rank: c.total ? i + 1 : null, name: countryName(c.code), rate: rate(c) }))
     .filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase()) || c.code.toLowerCase() === q.trim().toLowerCase());
   rows.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : (b[sort] ?? -1) - (a[sort] ?? -1) || b.total - a.total || a.name.localeCompare(b.name));
   $("countries-table").replaceChildren(rows.length ? table(["Rank", "Country", "Listed", "Critical", "High", "Medium", "Share", "Per million"], rows.map((c) => [
     ["num", c.rank ? number(c.rank) : "–"],
     ["nowrap", el("button", { type: "button", className: "link", onclick: () => { chosen = c.code; location.hash = "overview"; scrollTo(0, 0); } }, c.name)],
-    ["num", number(c.total)], ["num", number(c.critical)], ["num", number(c.high)], ["num", number(c.medium)],
+    ["num listed", el("span", {}, number(c.total)), gauge(c.total / most, "plain")], ["num", number(c.critical)], ["num", number(c.high)], ["num", number(c.medium)],
     ["num", c.total ? c.total / all < .001 ? "<0.1%" : `${decimal(c.total / all * 100)}%` : "0%"], ["num", decimal(c.rate)],
   ])) : el("p", { className: "empty" }, "No country matches."));
   $("countries-note").textContent = `${world.unknown ? `${plural(world.unknown, "listed address", "listed addresses")} couldn't be matched to a country. ` : ""}Places with fewer than ${number(FEW_ADDRESSES)} addresses show no rate, because a single listing would distort it.`;
@@ -268,18 +292,11 @@ async function loadSummary() {
   try {
     const asked = period, s = await api("summary?period=" + asked);
     if (asked !== period) return;
-    const tile = (label, value, note) => el("article", { className: "card tile" }, el("div", { className: "label" }, label),
-      el("div", { className: "value" }, number(value)), el("div", { className: "note" }, note));
-    const mine = session.admin ? [tile("Open alerts", s.open_alerts, s.open_alerts ? `${number(s.critical_alerts)} critical` : "Nothing needs attention")] : [];
-    $("tiles").replaceChildren(...mine,
-      tile("Newly exploited vulnerabilities", s.vulns_7d, "In the last 7 days"),
-      tile("Used by ransomware", s.ransomware_total, `Of ${number(s.vulns_total)} exploited vulnerabilities`),
-      tile("Malicious indicators", s.indicators, "IPs and URLs listed now"));
+    $("flaws-now").textContent = `${plural(s.vulns_7d, "flaw")} joined the list in the last 7 days. Ransomware gangs use ${number(s.ransomware_total)} of all ${number(s.vulns_total)}.`;
     $("trend-title").textContent = `Added per ${{ "30d": "day", "90d": "week", "12m": "month" }[asked]} (${number(s.period.vulns)} in total)`;
     trendData = { trend: s.period.trend, period: asked };
     drawTrend();
     bars($("vendors"), s.period.vendors.map((v) => ({ name: v.vendor, count: v.count })), "No vulnerabilities added in this period.");
-    bars($("severity"), s.indicators ? s.indicators_by_severity.map((v) => ({ level: v.severity, count: v.count })) : [], "No indicators loaded yet.");
     for (const b of $("period").children) b.setAttribute("aria-pressed", b.dataset.period === period);
   } finally {
     $("charts").classList.remove("loading");
@@ -292,15 +309,11 @@ function feedItem(item, action) {
 async function loadAlerts() {
   if (!session.admin) return;
   const alerts = await api("alerts");
-  $("ack-all").hidden = !alerts.length;
+  $("alerts-card").hidden = !alerts.length;
   $("alerts").replaceChildren(...alerts.map((a) => feedItem(a, el("button", {
     className: "quiet", ariaLabel: `Acknowledge ${a.title}`,
     onclick: act(async () => { await api(`alerts/${encodeURIComponent(a.id)}/ack`, { method: "POST" }); await Promise.all([loadAlerts(), loadSummary()]); }),
   }, "Acknowledge"))));
-  if (!alerts.length) {
-    $("alerts").append(el("p", { className: "empty" }, "No open alerts. ",
-      el("a", { href: "#watchlist" }, "Add your assets to the watchlist"), " to be alerted when one appears in a feed."));
-  }
 }
 async function loadEvents() {
   const events = await api("events");
@@ -322,7 +335,7 @@ async function loadFeeds() {
       await loadFeeds();
     }) }, "Check now"))));
 }
-const loadOverview = () => Promise.all([loadWorld(), loadSummary(), loadAlerts(), loadEvents(), loadFeeds()]);
+const loadOverview = () => Promise.all([loadWorld(), loadToday(), loadSummary(), loadAlerts(), loadEvents(), loadFeeds()]);
 
 /* Searchable, paged lists */
 function pagedList(name, heads, row, empty) {
@@ -348,12 +361,12 @@ const loadVulns = pagedList("vulns", ["Vulnerability", "Severity", "Product", "A
   ["wide", el("a", { href: `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(v.cve)}`, target: "_blank", rel: "noreferrer" }, v.cve),
     el("div", {}, v.name), el("details", {}, el("summary", {}, "Details"), el("p", {}, v.description), el("p", {}, v.action))],
   ["nowrap", badge(v.severity), v.ransomware ? detail("Used by ransomware") : null],
-  ["", v.vendor, detail(v.product)], ["num nowrap", v.chance == null ? "–" : chance(v.chance)],
+  ["", v.vendor, detail(v.product)], ["num nowrap odds", v.chance == null ? "–" : chance(v.chance), v.chance == null ? null : gauge(v.chance, "heat")],
   ["num nowrap", day(v.date_added)], ["num nowrap", day(v.due_date)],
 ], "No vulnerabilities match.");
 const loadIndicators = pagedList("indicators", ["Indicator", "Country", "Severity", "Score", "Seen in", "First seen here"], (i) => [
   ["wide mono", shown(i.value)], ["", countryName(i.country)], ["nowrap", badge(i.severity)], ["num", String(i.score)],
-  ["", ...i.sources.map((s) => el("div", {}, s.threat, detail(`${s.source}: ${s.detail}`)))],
+  ["full", ...i.sources.map((s) => el("div", {}, s.threat, detail(`${s.source}: ${s.detail}`)))],
   ["nowrap", time(i.first_seen)],
 ], "No indicators match.");
 
@@ -378,7 +391,7 @@ $("scan-form").addEventListener("submit", act(async (e) => {
         : hits.length ? `${plural(hits.length, "match", "matches")} in ${plural(checked, "indicator")} checked`
           : `No matches in ${plural(checked, "indicator")} checked`));
     if (hits.length) {
-      $("scan-result").append(el("div", { className: "card scroll" }, table(["Found", "Severity", "Why", "Times", "First line"],
+      $("scan-result").append(el("div", { className: "card scroll rows" }, table(["Found", "Severity", "Why", "Times", "First line"],
         hits.map((h) => [["wide mono", shown(h.value)], ["nowrap", badge(h.severity)], ["wide", h.reason], ["num", number(h.count)], ["num", number(h.line)]]))));
     } else if (checked) {
       $("scan-result").append(el("p", { className: "lede" }, "This means none are in the feeds right now. It doesn't prove they are safe."));
@@ -388,10 +401,25 @@ $("scan-form").addEventListener("submit", act(async (e) => {
   }
 }));
 
+/* Made from today's lists, so an example always finds something */
+$("scan-examples").addEventListener("click", act(async (e) => {
+  const kind = e.target.dataset.example;
+  if (!kind) return;
+  if (!world) await getWorld();
+  const [first, second] = world.worst.map((w) => w.value), flaws = (await api("vulns?q=&limit=2&offset=0")).items;
+  $("scan-text").value = kind === "log" ? [
+    `08:14:02 ALLOW 10.0.0.12 to 192.0.2.10 port 443`, `08:14:37 DENY ${first} to 10.0.0.12 port 22`,
+    `08:14:38 DENY ${first} to 10.0.0.12 port 22`, `08:15:20 ALLOW 10.0.0.31 to 198.51.100.7 port 443`,
+    `08:16:05 DENY ${second} to 10.0.0.12 port 3389`].join("\n")
+    : `Hi team,\n\nPlease update these today:\n${flaws.map((f) => `- ${fullName(f)} (${f.cve})`).join("\n")}\n\nOur firewall also blocked a visit from ${first}. Is that one known?\n\nThanks`;
+  $("scan-form").requestSubmit();
+}));
+
 /* Watchlist */
 const KINDS = { ip: "IP address", cidr: "Network range", domain: "Domain", url: "URL", cve: "CVE", keyword: "Product keyword" };
 async function loadWatchlist() {
   const items = await api("watchlist");
+  $("watch-examples").hidden = Boolean(items.length);
   $("watch-table").replaceChildren(items.length ? table(["Watching", "Type", "Note", "Alerts", ""], items.map((w) => [
     ["wide", w.value], ["nowrap", KINDS[w.kind]], w.note, ["num", number(w.alerts)],
     el("button", { className: "quiet", ariaLabel: `Stop watching ${w.value}`, onclick: act(async () => {
@@ -412,6 +440,25 @@ $("watch-form").addEventListener("submit", act(async (e) => {
   await loadWatchlist();
 }));
 
+$("watch-examples").addEventListener("click", (e) => {
+  if (e.target.tagName !== "BUTTON") return;
+  $("watch-form").elements.value.value = e.target.textContent;
+  $("watch-form").requestSubmit();
+});
+
+/* Menu groups: one open at a time */
+const groups = [...document.querySelectorAll("nav .group")].map((node) => ({ node, button: node.querySelector("button"), menu: node.querySelector(".menu") }));
+function openGroup(group) {
+  for (const g of groups) { g.menu.hidden = g !== group; g.button.setAttribute("aria-expanded", g === group); }
+}
+for (const g of groups) {
+  g.button.addEventListener("click", () => openGroup(g.menu.hidden ? g : null));
+  g.node.addEventListener("focusout", (e) => { if (e.relatedTarget && !g.node.contains(e.relatedTarget)) openGroup(null); });
+  g.node.addEventListener("keydown", (e) => { if (e.key === "Escape" && !g.menu.hidden) { openGroup(null); g.button.focus(); } });
+  g.menu.addEventListener("click", (e) => { if (e.target.closest("a")) openGroup(null); });
+}
+addEventListener("pointerdown", (e) => { if (!e.target.closest("nav .group")) openGroup(null); });
+
 /* Navigation */
 const views = { overview: loadOverview, countries: loadCountries, vulns: loadVulns,
   indicators: () => Promise.all([world ? null : getWorld(), loadIndicators()]), scan: async () => {}, watchlist: loadWatchlist,
@@ -421,16 +468,19 @@ function current() {
   const allowed = view === "login" ? session.public && !session.admin : view === "watchlist" ? session.admin : true;
   return Object.hasOwn(views, view) && allowed ? view : "overview";
 }
+let viewing = null;
 const navigate = act(async () => {
   const view = current();
+  openGroup(null);
+  if (viewing && viewing !== view) scrollTo(0, 0);
+  viewing = view;
   leaveExtras(view);
   tip.hidden = true;
   for (const name of Object.keys(views)) $("view-" + name).hidden = name !== view;
   for (const link of document.querySelectorAll("nav a")) {
     if (link.hash === "#" + view) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
-  const nav = document.querySelector("nav"), here = nav.querySelector("[aria-current]");
-  if (here && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = here.offsetLeft - nav.offsetLeft - (nav.clientWidth - here.offsetWidth) / 2;
+  for (const g of groups) g.button.classList.toggle("here", Boolean(g.menu.querySelector("[aria-current]")));
   await views[view]();
 });
 addEventListener("hashchange", navigate);

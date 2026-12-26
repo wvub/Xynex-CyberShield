@@ -12,7 +12,7 @@ const fullName = ({ vendor, product }) => product.toLowerCase().startsWith(vendo
 async function loadPredictions() {
   const { items, date } = await api("predictions");
   $("predictions-date").textContent = date ? `Forecast from ${day(date)}.` : "";
-  $("predictions").replaceChildren(...items.map((p) => {
+  $("predictions-list").replaceChildren(...items.map((p) => {
     const fill = el("span", { className: "fill" }), maker = fullName(p);
     fill.style.width = `${p.chance * 100}%`;
     fill.style.backgroundSize = `${100 / Math.max(p.chance, .01)}% 100%`; // the colour shows how far along the whole bar it is
@@ -21,7 +21,7 @@ async function loadPredictions() {
         p.title ? el("p", { className: "what" }, p.title) : null,
         el("p", { className: "detail" }, nvd(p.cve), p.published ? `, published ${day(p.published)}` : "")));
   }));
-  if (!items.length) $("predictions").append(el("li", { className: "empty" }, "The forecast hasn't loaded yet. It is checked again with the next update."));
+  if (!items.length) $("predictions-list").append(el("li", { className: "empty" }, "The forecast hasn't loaded yet. It is checked again with the next update."));
 }
 
 /* Daily report */
@@ -54,6 +54,19 @@ async function loadReport() {
   moves("report-up", r.up);
   moves("report-down", r.down);
   $("report-since").textContent = r.since ? `Compared with ${day(r.since)}. ${plural(r.total, "listed address", "listed addresses")} in all.` : "Changes show up from the second day.";
+}
+
+/* The newest report in short, on the overview */
+async function loadToday() {
+  const [r] = await api("reports");
+  $("today").hidden = !r;
+  if (!r) return;
+  $("today-day").textContent = r.day === new Date().toISOString().slice(0, 10) ? "What changed today" : `What changed on ${day(r.day)}`;
+  $("today-headline").textContent = r.headline + ".";
+  $("today-movers").replaceChildren(...[...r.up.slice(0, 2), ...r.down.slice(0, 2)].map((c) => {
+    const change = c.total - c.before;
+    return el("li", {}, el("strong", {}, `${change > 0 ? "+" : "−"}${number(Math.abs(change))}`), el("span", {}, countryName(c.code)));
+  }));
 }
 
 /* A slider with a play button that walks through steps */
@@ -261,7 +274,7 @@ async function loadArcade() {
   const { items } = await api("vulns?q=&limit=220&offset=0");
   const card = (flaw) => [el("h2", {}, fullName(flaw)), el("p", {}, flaw.name),
     el("p", {}, el("strong", {}, "How to stop it: "), flaw.action), el("p", { className: "detail" }, nvd(flaw.cve), `, attacked since ${day(flaw.date_added)}`, flaw.ransomware ? ", used by ransomware gangs" : "")];
-  arcade ??= createArcade($("arcade"), {
+  arcade ??= createArcade($("arcade-screen"), {
     onHit: (flaw) => $("arcade-flaw").replaceChildren(...card(flaw)),
     onState({ state, score, best, stopped }) {
       $("arcade-cover").hidden = state === "playing";
