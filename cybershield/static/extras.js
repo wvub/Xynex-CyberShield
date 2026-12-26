@@ -24,6 +24,38 @@ async function loadPredictions() {
   if (!items.length) $("predictions").append(el("li", { className: "empty" }, "The forecast hasn't loaded yet. It is checked again with the next update."));
 }
 
+/* Daily report */
+async function loadReport() {
+  const reports = await api("reports"), asked = location.hash.split("/")[1];
+  if (current() !== "report") return;
+  const at = Math.max(0, reports.findIndex((r) => r.day === asked)), r = reports[at];
+  $("report-body").hidden = !r;
+  $("report-empty").hidden = Boolean(r);
+  if (!r) return;
+  const today = new Date().toISOString().slice(0, 10), link = (report) => report ? `#report/${report.day}` : null;
+  $("report-day").textContent = day(r.day);
+  $("report-headline").textContent = r.headline + ".";
+  $("report-note").textContent = r.day === today ? "This report keeps updating until midnight UTC." : "";
+  for (const [id, other] of [["report-older", reports[at + 1]], ["report-newer", reports[at - 1]]]) {
+    $(id).hidden = !other;
+    if (other) $(id).href = link(other);
+  }
+  $("report-flaws").replaceChildren(...r.flaws.map((f) => el("li", {}, el("p", { className: "title" }, fullName(f)),
+    el("p", {}, f.name), el("p", {}, el("strong", {}, "How to stop it: "), f.action),
+    el("p", { className: "detail" }, nvd(f.cve), f.ransomware ? ", used by ransomware gangs" : ""))));
+  if (!r.flaws.length) $("report-flaws").append(el("li", { className: "empty" }, "No new ones."));
+  $("report-jumps").replaceChildren(...r.jumps.map((j) => el("li", {}, el("p", { className: "leap" }, el("span", {}, chance(j.before)), " to ", el("strong", {}, chance(j.chance))),
+    el("div", {}, el("p", { className: "title" }, fullName(j) || j.cve), j.title ? el("p", {}, j.title) : null, el("p", { className: "detail" }, nvd(j.cve))))));
+  if (!r.jumps.length) $("report-jumps").append(el("li", { className: "empty" }, r.day === today && !r.scored ? "The next forecast isn't out yet." : "No big rises."));
+  const moves = (id, list) => $(id).replaceChildren(...list.map((c) => {
+    const change = c.total - c.before;
+    return el("li", {}, el("span", {}, countryName(c.code)), el("strong", {}, `${change > 0 ? "+" : "−"}${number(Math.abs(change))}`), el("span", { className: "detail" }, `now ${number(c.total)}`));
+  }), ...(list.length ? [] : [el("li", { className: "empty" }, r.since ? "None." : "Nothing to compare with yet.")]));
+  moves("report-up", r.up);
+  moves("report-down", r.down);
+  $("report-since").textContent = r.since ? `Compared with ${day(r.since)}. ${plural(r.total, "listed address", "listed addresses")} in all.` : "Changes show up from the second day.";
+}
+
 /* A slider with a play button that walks through steps */
 function player(name, { count, speed, show }) {
   const slider = $(name + "-slider"), button = $(name + "-play");
@@ -124,9 +156,10 @@ let war = null;
 async function loadWar() {
   const [now, flaws] = await Promise.all([api("world"), api("vulns?q=&limit=30&offset=0")]);
   if (current() !== "war") return;
-  if (war) { war.world = now; war.flaws = flaws.items; return; }
+  if (war) { war.world = now; war.flaws = flaws.items; await war.map.show(now); return; }
   war = { world: now, flaws: flaws.items, stop: -1, turn: 0, timer: 0, idle: 0, paused: false, sound: null, lock: null };
-  war.map = loadWar.map ??= createWorldMap($("war-map"), { camera: true });
+  loadWar.map ??= createGlobe($("war-globe"), { tour: true, onFail: useFlatWar }) ?? flatWar();
+  war.map = loadWar.map;
   document.body.classList.add("war");
   $("war-pause").textContent = "Pause";
   stir();
@@ -135,6 +168,17 @@ async function loadWar() {
   war.map.pause(false);
   keepAwake();
   nextStop();
+}
+function flatWar() { // for browsers that can't draw the globe
+  $("war-globe").hidden = true;
+  $("war-map").hidden = false;
+  return createWorldMap($("war-map"), { camera: true });
+}
+function useFlatWar() { // the graphics card gave up mid-show
+  const map = loadWar.map = flatWar();
+  if (!war) return;
+  war.map = map;
+  act(async () => { await map.show(war.world); if (war) nextStop(); })();
 }
 function leaveWar() {
   if (!war) return;

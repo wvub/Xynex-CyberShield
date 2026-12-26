@@ -2,10 +2,10 @@
 /* The same data as the flat map, wrapped around a globe. Each patch of land is a tile, and each patch
    with listed addresses grows a column: the more addresses, the taller and hotter it is.
    Returns null when the browser can't do WebGL 2, so the page can fall back to the flat map. */
-function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = () => {} } = {}) {
+function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = () => {}, tour = false } = {}) {
   const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
   if (!gl) return null;
-  const DISTANCE = 3.6, SPIN = .07, REST = 5000, FLIGHT = 1400, NEAREST = 5;
+  const DISTANCE = 3.6, SPIN = .07, REST = tour ? 0 : 5000, FLIGHT = tour ? 2600 : 1400, NEAREST = 5;
   const PING_EVERY = 900, PING_LIFE = 2600, PINGS = 4;
   const GROW = 1800, SPARKS = 320, SLOW = 30; // milliseconds, how many, and milliseconds per frame
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -14,16 +14,16 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
   /* Shaders. Positions are on a unit sphere, turned by "turn" to face the viewer, who looks down the z axis. */
   const COMMON = `#version 300 es
     precision highp float;
-    uniform mat3 turn; uniform vec2 lens;
+    uniform mat3 turn; uniform vec2 lens, shift;
     const float D = ${DISTANCE.toFixed(2)};
     const vec3 SUN = vec3(-.55, .62, .56);
     float height(float count) { return .006 + min(.4, .011 * sqrt(count)); }
-    vec4 project(vec3 p) { float w = D - p.z; return vec4(p.xy * lens, (w - D) * w / 2., w); }`;
+    vec4 project(vec3 p) { float w = D - p.z; return vec4(p.xy * lens + shift * w, (w - D) * w / 2., w); }`;
   const FRAG = "#version 300 es\nprecision highp float;\nout vec4 colour;\n";
   const ball = program(`${COMMON}
     in vec2 corner; out vec2 at;
     void main() { at = corner; gl_Position = vec4(corner, 0., 1.); }`, `${FRAG}
-    in vec2 at; uniform vec2 lens; uniform mat3 turn;
+    in vec2 at; uniform vec2 lens, shift; uniform mat3 turn;
     const float D = ${DISTANCE.toFixed(2)};
     const vec3 SUN = vec3(-.55, .62, .56);
     float hash(vec3 p) { p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
@@ -33,7 +33,7 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
       return pick < rarity ? mix(vec3(1., .42, .34), vec3(1., .9, .84), hash(cell + 3.)) * smoothstep(size, 0., length(fract(p) - spot)) : vec3(0.);
     }
     void main() {
-      vec3 ray = normalize(vec3(at / lens, -1.));
+      vec3 ray = normalize(vec3((at - shift) / lens, -1.));
       float b = D * ray.z, near = sqrt(max(0., D * D - b * b)); // how close the ray passes to the centre
       float edge = b * b - D * D + 1.;
       vec3 closest = normalize(vec3(0., 0., D) - ray * b);
@@ -84,11 +84,11 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
     in vec2 at; in float power;
     void main() { colour = vec4(vec3(1., .26, .15) * pow(1. - abs(at.x), 2.) * pow(1. - at.y, 1.6) * power, 1.); }`);
   const glow = program(`${COMMON}
-    in vec2 corner; in vec4 spot; out vec2 at; out float power;
+    in vec2 corner; in vec4 spot; uniform float zoom; out vec2 at; out float power;
     void main() {
       at = corner; vec3 q = turn * spot.xyz;
-      power = clamp(sqrt(spot.w) / 24., .12, .6) * smoothstep(-.05, .4, q.z);
-      gl_Position = project(q * 1.02 + vec3(corner * (.05 + min(.17, .007 * sqrt(spot.w))), .06));
+      power = clamp(sqrt(spot.w) / 24., .12, .6) / zoom * smoothstep(-.05, .4, q.z);
+      gl_Position = project(q * 1.02 + vec3(corner * (.05 + min(.17, .007 * sqrt(spot.w))) / sqrt(zoom), .06));
     }`, `${FRAG}
     in vec2 at; in float power;
     void main() { float f = max(0., 1. - length(at)); colour = vec4(vec3(1., .15, .08) * f * f * power, 1.); }`);
@@ -130,12 +130,12 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
       colour = vec4(c, 1.);
     }`);
   const finish = program(FLAT, `${FRAG}
-    in vec2 at; uniform sampler2D picture, tight, broad; uniform float strength;
+    in vec2 at; uniform sampler2D picture, tight, broad; uniform float strength, frame;
     void main() {
       vec3 c = texture(picture, at).rgb + (texture(tight, at).rgb * .55 + texture(broad, at).rgb * .75) * strength;
       c = mix(c, 1. - exp(-c * 1.5), .45); // soften the very brightest spots
       vec2 side = smoothstep(vec2(0.), vec2(.05, .09), min(at, 1. - at)); // melt into the page at the sides
-      c = mix(vec3(.0902, .0196, .0471), c, side.x * side.y);
+      c = mix(vec3(.0902, .0196, .0471), c, max(frame, side.x * side.y));
       c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 160.; // hides banding
       colour = vec4(c, 1.);
     }`);
@@ -230,7 +230,7 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
   }
 
   let map = null, cells = [], amounts = { tiles: 0, columns: 0, beams: 0, sparks: 0 }, codes = [], worst = [], counted = "";
-  let view = { lon: .35, lat: .35, zoom: 1 }, clock = 0, flight = null, drift = { lon: 0, lat: 0 }, restUntil = 0;
+  let view = { lon: .35, lat: .35, zoom: 1, x: 0, y: 0 }, clock = 0, flight = null, drift = { lon: 0, lat: 0 }, restUntil = 0;
   let selected = null, hovered = null, paused = false, visible = false, lost = false, frame = 0, last = 0;
   let pings = [], nextPing = 0, turns = 0, bornAt = 0, simple = false, pace = 0, frames = 0;
 
@@ -267,12 +267,21 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
     return [a, -b * d, b * c, 0, c, d, -b, -a * d, a * c];
   }
   const near = (from, to) => from + ((to - from + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; // the short way round
+  /* On a tour the globe makes room for the caption: bottom left on wide screens, below on tall ones. */
+  function framing(code, p) {
+    if (!tour) return { zoom: view.zoom, x: 0, y: 0 };
+    const wide = canvas.width > canvas.height, y = wide ? .1 : .22;
+    if (!code) return { zoom: 1, x: wide ? .22 : 0, y };
+    const spread = map.cells.get(code).map((c) => Math.hypot(...c.p.map((v, k) => v - p[k]))).sort((a, b) => a - b);
+    return { zoom: clamp(.5 / (spread[Math.floor(spread.length * .9)] + .08), 1.1, 2.6), x: wide ? .3 : 0, y };
+  }
   function fly(code, now = false) {
-    const p = map && middle(code);
+    const p = map && (code ? middle(code) : tour && [Math.sin(view.lon), .3, Math.cos(view.lon)]);
     if (!p) return;
-    const to = { lon: near(view.lon, Math.atan2(p[0], p[2])), lat: clamp(Math.asin(p[1]) * .85, -1.2, 1.2), zoom: view.zoom };
+    const to = { lon: near(view.lon, Math.atan2(p[0], p[2])), lat: clamp(Math.asin(p[1]) * (tour ? 1 : .85), -1.2, 1.2), ...framing(code, p) };
     drift = { lon: 0, lat: 0 };
     restUntil = performance.now() + FLIGHT + REST * 2;
+    pace = frames = 0;
     if (now || still.matches) view = to; else flight = { from: { ...view }, to, start: performance.now() };
     wake();
   }
@@ -294,6 +303,7 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
     const use = (entry, shape) => {
       gl.useProgram(entry.made);
       if (entry.uniforms.lens) gl.uniform2fv(entry.uniforms.lens, lens);
+      if (entry.uniforms.shift) gl.uniform2f(entry.uniforms.shift, view.x, view.y);
       if (entry.uniforms.turn) gl.uniformMatrix3fv(entry.uniforms.turn, false, turn);
       gl.bindVertexArray(shape);
       return entry.uniforms;
@@ -318,7 +328,7 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.depthMask(false);
-    use(glow, shapes.glow);
+    gl.uniform1f(use(glow, shapes.glow).zoom, Math.max(1, view.zoom)); // gentler up close, or it would hide the towers
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, amounts.beams);
     gl.uniform1f(use(beam, shapes.beams).grow, grow);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, amounts.beams);
@@ -376,7 +386,8 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, broad[0].texture);
       gl.uniform1i(v.broad, 2);
-      gl.uniform1f(v.strength, 1);
+      gl.uniform1f(v.strength, 1 / Math.sqrt(Math.max(1, view.zoom)));
+      gl.uniform1f(v.frame, tour ? 1 : 0); // a full screen has no page to melt into
     });
   }
   /* On a device that can't keep up, draw fewer pixels. */
@@ -396,7 +407,10 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
     if (!paused) clock += dt;
     if (flight) {
       const t = Math.min(1, (now - flight.start) / FLIGHT), ease = t < .5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2;
-      for (const key of ["lon", "lat"]) view[key] = flight.from[key] + (flight.to[key] - flight.from[key]) * ease;
+      for (const key of Object.keys(view)) view[key] = flight.from[key] + (flight.to[key] - flight.from[key]) * ease;
+      // On a tour, pull back in mid-flight, more so for longer trips.
+      const far = Math.min(1, Math.hypot(flight.to.lon - flight.from.lon, flight.to.lat - flight.from.lat) / 2);
+      if (tour) view.zoom = Math.max(.9, view.zoom * (1 - .45 * far * Math.sin(Math.PI * ease)));
       if (t === 1) flight = null;
     }
     const coasting = !fingers.size && Math.hypot(drift.lon, drift.lat) > .02;
@@ -405,7 +419,7 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
       for (const key of ["lon", "lat"]) drift[key] *= Math.exp(-3 * dt);
     }
     if (moving()) {
-      if (!flight && !fingers.size && !hovered) view.lon -= SPIN * dt * clamp((now - restUntil) / 1500, 0, 1) / view.zoom;
+      if (!flight && !fingers.size && !hovered) view.lon -= (tour && selected ? SPIN / 5 : SPIN) * dt * clamp((now - restUntil) / 1500, 0, 1) / view.zoom;
       if (now >= nextPing && worst.length) {
         const own = map.cells.get(worst[turns++ % worst.length].country);
         if (own?.length) pings.push({ born: now, p: own[Math.floor(Math.random() * own.length)].p });
@@ -424,7 +438,7 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
   function find(event) {
     if (!map) return null;
     const bounds = canvas.getBoundingClientRect(), lens = reach();
-    const x = ((event.clientX - bounds.left) / bounds.width * 2 - 1) / lens[0], y = (1 - (event.clientY - bounds.top) / bounds.height * 2) / lens[1];
+    const x = ((event.clientX - bounds.left) / bounds.width * 2 - 1 - view.x) / lens[0], y = (1 - (event.clientY - bounds.top) / bounds.height * 2 - view.y) / lens[1];
     const size = Math.hypot(x, y, 1), b = -DISTANCE / size, edge = b * b - DISTANCE ** 2 + 1;
     if (edge < 0) return null;
     const far = -b - Math.sqrt(edge), q = [x / size * far, y / size * far, DISTANCE - far / size], m = matrix();
@@ -445,7 +459,7 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
   let travelled = 0, spread = 0, movedAt = 0;
   const apart = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
   const hover = (code, e) => {
-    canvas.style.cursor = fingers.size ? "grabbing" : code ? "pointer" : "grab";
+    if (!tour) canvas.style.cursor = fingers.size ? "grabbing" : code ? "pointer" : "grab";
     if (code !== hovered) { hovered = code; wake(); }
     onHover(code, e);
   };
@@ -459,7 +473,7 @@ function createGlobe(canvas, { onHover = () => {}, onPick = () => {}, onFail = (
   });
   canvas.addEventListener("pointermove", (e) => {
     const finger = fingers.get(e.pointerId);
-    if (!finger) { if (e.pointerType !== "touch") hover(find(e), e); return; }
+    if (!finger) { if (e.pointerType !== "touch" && !tour) hover(find(e), e); return; }
     const dx = e.clientX - finger.x, dy = e.clientY - finger.y;
     finger.x = e.clientX;
     finger.y = e.clientY;

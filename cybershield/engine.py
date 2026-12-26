@@ -125,6 +125,8 @@ class Engine:
         log.info("Feed %s ingested %d items", feed.name, len(items))
         if feed.kind in ("scores", "vulns"):
             await self.describe_predictions()
+        if feed.kind != "indicators" or feed.name == "ipsum":  # the feeds that a report draws on
+            await asyncio.to_thread(self.store.write_report)
         self._announce(result["events"], result["alerts"])
         self.broker.publish("feed", {"name": feed.name})
         if not result["first"]:  # the initial load is history; don't re-send it after every fresh start

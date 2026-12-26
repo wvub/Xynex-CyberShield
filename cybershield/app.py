@@ -20,7 +20,8 @@ from .config import Settings
 from .engine import Engine
 from .extract import refang
 from .feeds import FEEDS
-from .store import Store
+from .newsfeed import atom
+from .store import Store, now
 
 STATIC = Path(__file__).parent / "static"
 MAX_SCAN = 5_000_000
@@ -227,6 +228,15 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
     @app.get("/api/history")
     def history():
         return store.history()
+
+    @app.get("/api/reports")
+    def reports():
+        return store.reports()
+
+    @app.get("/report.xml")
+    def report_feed(request: Request):
+        closed = [r for r in store.reports() if r["day"] < now()[:10]]
+        return Response(atom(closed, str(request.base_url)), media_type="application/atom+xml")
 
     @app.get("/api/blocklist.txt", response_class=PlainTextResponse)
     def blocklist(min_score: Annotated[int, Query(ge=0, le=100)] = 65):
